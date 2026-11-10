@@ -1,0 +1,122 @@
+# gpufdm — JSBSim 1.3.1's F-16, batched on the GPU
+
+A port of JSBSim's flight dynamics (version 1.3.1, the F-16 model) to batched PyTorch, so that thousands of aircraft
+step together on one GPU — for reinforcement learning, where a single CPU JSBSim process runs about 1–2.5 k steps/s.
+**The only correctness standard is the real JSBSim 1.3.1**: every module is checked against it, property by property,
+before anything is built on top.
+
+## What it is for, and what it is not
+
+- **For**: stepping many F-16s in parallel on one GPU with JSBSim's own numbers — reinforcement learning, Monte-Carlo
+  studies, parameter sweeps. Each aircraft takes the four JSBSim commands (aileron, elevator, rudder, throttle) and
+  exposes the same properties JSBSim does (`position/h-sl-ft`, `velocities/vc-kts`, …).
+- **Aircraft**: only `f16.xml` with the F100-PW-229 engine is ported and validated. The XML interpreter is generic,
+  but it implements the function, table and flight-control elements that this file uses; another aircraft will
+  stop with `NotImplementedError` (or an assertion) at the first element or engine type that is missing.
+- **In the air only**: no ground reactions, no turbulence, no external or buoyant forces; fixed 60 Hz frame.
+- It is a simulator core, not an environment: rewards, opponents, observations and training code are up to the caller.
+
+## Quick start
+
+Needs `torch` (CUDA) and `jsbsim==1.3.1` (for `f16.xml` and the load-time property values). Run from the repository root:
+
+```python
+import torch
+from gpufdm.reset import FDM            # or GraphedFDM: the whole frame as one CUDA graph
+
+n = 4096
+sim = FDM("cuda")
+ic = torch.tensor([[0.0, 0.0, 15000.0, 90.0, 340.0]], dtype=torch.float64, device="cuda").repeat(n, 1)
+sim.reset(ic)                           # per aircraft: lat_gc_deg, lon_deg, alt_ft, psi_deg, vc_kts
+cmd = torch.zeros(n, 4, dtype=torch.float64, device="cuda")
+cmd[:, 3] = 0.8                         # aileron, elevator, rudder, throttle (cmd-norm)
+for _ in range(600):                    # 10 s at 60 Hz
+    sim.step(cmd)
+print(sim.P["position/h-sl-ft"][:3], sim.P["velocities/vc-kts"][:3])
+```
+
+`sim.reset(ic, mask)` re-initialises only the masked aircraft; the others continue untouched.
+
+## How
+
+- **No hand-copied aerodynamics, flight control or engine tables**: an interpreter for JSBSim's XML reads the same
+  `f16.xml` / `F100-PW-229.xml` and turns `<function>` / `<table>` / FCS components into batched tensor operations,
+  so the model numbers come from exactly where JSBSim takes them.
+- **The C++ parts are ported from the 1.3.1 sources** (`ref/jsbsim-1.3.1/`, reference only, not in this repository):
+  standard atmosphere, FGAuxiliary (airspeeds, dynamic pressure, α, β …), FGMassBalance (tanks), FGTurbine,
+  FGPropagate / FGAccelerations (equations of motion, integrators, earth model), FGInitialCondition and RunIC.
+- **PyTorch float64**; every state is an `[N]` or `[N, k]` tensor. The whole frame can be captured as one CUDA graph.
+- Other people's GPU ports without a licence are not read, copied or run; only publicly described ideas are used.
+
+## Modules and how close they are to JSBSim
+
+| Module | File | Against real JSBSim (golden) |
+|---|---|---|
+| XML function / table interpreter + aerodynamics | `xmlfn.py`, `aerodynamics.py` | 41 coefficients, body forces and moments (MRC and CG) ≤ 3e-16 |
+| Flight control system | `fcs.py` | 70 properties, 1200 consecutive frames ≤ 6e-16 |
+| Engine + tanks + thrust | `propulsion.py` | including fuel exhaustion and flame-out in 300 s runs; fuel bit for bit |
+| Atmosphere | `atmosphere.py` | bit for bit / 1 ulp |
+| Auxiliary (airspeeds, α, β, load factor …) | `auxiliary.py` | bit for bit / a few ulp |
+| Mass and inertia (with fuel burn) | `massbalance.py` | bit for bit |
+| Equations of motion, integrators, earth | `propagate.py`, `accelerations.py`, `inertial.py`, `jsbmath.py` | translational state bit for bit; attitude via the rebuilt quaternion 1e-14 |
+| **Whole frame** | `fdm.py` | 81 trajectories taken over at frame 3, closed loop 10 s: altitude 3.7e-9 ft, attitude 1e-13 |
+| Initial conditions (FGInitialCondition + SetInitialState) | `ic.py` | 281 ICs bit for bit under glibc math (`tests/test_ic.py --glibc`) |
+| RunIC + engine start, masked resets | `reset.py` | every written channel bit for bit under glibc (`tests/test_reset.py --glibc`); closed-loop replay from frame 0 (`golden/replay_fdm.py --fdm gpufdm.reset:FDM`) |
+| Whole frame as one CUDA graph | `graphify.py`, `fdm.GraphedFDM`, `reset.GraphedFDM` | bit for bit with eager execution (`tests/test_graph.py`, `tests/test_reset_graph.py`) |
+
+**Speed** (`tools/bench.py`, RTX 5090, float64):
+
+| | per frame | 65 536 aircraft | 131 072 aircraft |
+|---|---|---|---|
+| eager (`FDM`) | ~15 ms (bound by the launch cost of ~1000 kernels) | 4.3 M aircraft-frames/s | — |
+| one CUDA graph per frame (`GraphedFDM`) | 7.7–8.5 ms | 8.5 M | **15.4 M aircraft-frames/s ≈ 17 500 × one CPU JSBSim process** |
+
+Measured on 2026-11-10 (torch 2.11, one run each). The CPU reference is 880 aircraft-frames/s for one JSBSim
+process stepping the same aircraft (`golden/replay_fdm.py`).
+
+**Two numerical traps** (`tests/scan_scalar_div.py` finds them): torch computes `scalar / tensor` as
+`reciprocal(t) * s` (two roundings), and on CUDA `tensor / scalar` as `t * (1/s)` (e.g. `/ 0.3048` is 1 ulp off for
+36 % of the values). Always use `jsbmath.rdiv` / `jsbmath.div`. What remains comes from CUDA's sin / cos etc. (1 ulp
+on about a tenth of the inputs), so **the port is proven bit for bit on the CPU with `--glibc`** (torch's
+transcendentals routed through glibc, `tests/libm_glibc.py`) **and checked with tolerances on the GPU**.
+`jsbmath.np_dot3` / `np_matmul3` / `np_matvec3` / `fma` reproduce numpy's (OpenBLAS) FMA order exactly, for callers
+that must match numpy code bit for bit.
+
+## JSBSim behaviour found while porting (any program using the same load sequence sees it)
+
+- **FCS component dt is fixed at model load** (`FGFCSComponent` reads `GetChannelDeltaT()` in its constructor, when
+  it is still JSBSim's default 1/120 s); a later `set_dt(1/60)` does not reach them. Rate limits, PID derivative and
+  integral all use 1/120: **the surfaces move at half their nominal rate**.
+- **RunIC runs the FCS once before there is any airspeed**: the pitch PID's trigger is open, it integrates one step
+  (6.25e-6) and is then frozen for the rest of the run.
+- **`propulsion/set-running = -1` advances the engine to steady state** (`GetSteadyState`, dt 0.5 s, up to 6000
+  steps); the fuel-flow properties are not updated during it.
+- **After fuel exhaustion the fuel-flow property freezes** (only `CalcFuelNeed` writes it, and it is skipped when
+  starved); the internal fuel flow still decays to 0.
+- **The attitude quaternion is not renormalised**: below an error of 1e-10 JSBSim skips Normalize, so every rotation
+  matrix carries the |q|² factor; the port must not normalise "for cleanliness".
+- **The IC leaves a steady wind of ~1e-13 fps** (the residue of solving for vc-kts), so α differs at the 1e-11 level.
+
+## Validation
+
+1. **Module level** (`tests/`): take one frame of real JSBSim properties as input, run only one module, compare its
+   outputs (e.g. same α, β, Mach, surfaces → aerodynamic coefficients and moments). A module that fails is not built on.
+2. **Trajectory level** (`golden/`): frame-by-frame trajectories recorded from real JSBSim (open-loop command
+   schedules and closed-loop two-aircraft runs), compared channel by channel over time; `golden/README.md`.
+
+The CPU JSBSim aircraft is `golden/driver.py`: the load sequence, the IC writes, RunIC, the engine start and the
+command clamp, written out — what `gpufdm/ic.py` and `gpufdm/reset.py` port, and what `golden/record.py`,
+`golden/replay.py`, `tests/test_ic.py` and `golden/replay_fdm.py --fdm golden.replay_fdm:JSBSimFDM` fly. The recorded
+data are JSBSim's own outputs; scenarios that need a pilot (a flight controller, two-aircraft duels) come from a
+`golden/record.py --plugin` file supplied by the program that uses gpufdm.
+`golden/data/` and `ref/` are not in git.
+
+    python tests/test_reset.py --glibc                                                 # CPU, glibc libm: bit for bit
+    python golden/replay_fdm.py --fdm gpufdm.reset:FDM --runs '*' --out /tmp/replay    # CUDA: tolerance report
+    python tools/bench.py
+
+## Licence
+
+JSBSim is LGPL-2.1; this port is a derived work and is published under the LGPL-2.1 (see `LICENSE`). `f16.xml` itself is marked GPL,
+so it is **not copied into this repository**: it is read at run time from the installed jsbsim package
+(`gpufdm/model.py`).

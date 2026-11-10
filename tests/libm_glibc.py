@@ -1,0 +1,39 @@
+"""Test-only: route torch's float64 transcendentals through Python's math module (= the glibc libm CPU JSBSim links),
+element by element. CPU only and slow; used to separate "arithmetic ported exactly" from "libm differs".
+
+Why not numpy: on AVX-512 machines numpy's float64 sin/cos/exp/log go through SVML, not glibc (1 ulp apart in a few %
+of arguments). torch's own CPU sin/cos differ from glibc in ~0.1 % and its CPU sqrt is not always correctly rounded;
+CUDA's differ in ~10 %.
+"""
+import math
+
+import numpy as np
+import torch
+
+
+def _safe(g):
+    def h(*a):
+        try:
+            return g(*a)
+        except (ValueError, OverflowError):     # torch.where evaluates both branches; the unused one may be invalid
+            return float("nan")
+    return h
+
+
+def _vec(g):
+    return np.vectorize(_safe(g), otypes=[np.float64])
+
+
+def _as_np(x):
+    return x.detach().cpu().numpy() if torch.is_tensor(x) else x
+
+
+def patch_torch():
+    for name, g in (("sin", math.sin), ("cos", math.cos), ("asin", math.asin), ("acos", math.acos), ("atan", math.atan), ("tan", math.tan),
+                    ("log2", math.log2), ("log10", math.log10),
+                    ("exp", math.exp), ("log", math.log), ("sqrt", math.sqrt)):
+        f = _vec(g)
+        setattr(torch, name, lambda x, *a, _f=f, **k: torch.from_numpy(np.asarray(_f(_as_np(x)), dtype=np.float64)))
+    for name, g in (("atan2", math.atan2), ("pow", math.pow)):
+        f = _vec(g)
+        setattr(torch, name, lambda x, y, _f=f: torch.from_numpy(np.asarray(_f(_as_np(x), _as_np(y)), dtype=np.float64)))
