@@ -115,6 +115,25 @@ data are JSBSim's own outputs; scenarios that need a pilot (a flight controller,
     python golden/replay_fdm.py --fdm gpufdm.reset:FDM --runs '*' --out /tmp/replay    # CUDA: tolerance report
     python tools/bench.py
 
+## Citing JSBSim
+
+gpufdm is a port of JSBSim. If you use it in research, please cite JSBSim:
+
+```bibtex
+@article{Berndt:Coconnier:DeMarco:McLeod:2026,
+  author = {Berndt, Jon S. and Coconnier, Bertrand and {De~Marco}, Agostino and McLeod, Sean},
+  title = {JSBSim, An Open Source Flight Dynamics Software Library},
+  journal = {Journal of Open Source Software},
+  publisher = {The Open Journal},
+  year = {2026},
+  volume = {11},
+  number = {126},
+  pages = {11129},
+  doi = {10.21105/joss.11129},
+  url = {https://doi.org/10.21105/joss.11129},
+}
+```
+
 ## Licence
 
 JSBSim is LGPL-2.1; this port is a derived work and is published under the LGPL-2.1 (see `LICENSE`). `f16.xml` itself is marked GPL,
