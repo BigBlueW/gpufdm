@@ -18,6 +18,7 @@ import torch
 from gpufdm import accelerations, atmosphere, auxiliary, inertial, massbalance, propagate
 from gpufdm import jsbmath as JM
 from gpufdm.aerodynamics import Aerodynamics
+from gpufdm.external import ExternalReactions
 from gpufdm.fcs import FCS
 from gpufdm.model import load_aircraft
 from gpufdm.propulsion import Propulsion
@@ -66,9 +67,10 @@ class FDM:
         self.ac = load_aircraft(aircraft)
         root = self.ac.root
         self.fcs = FCS(self.ac)
-        self.mb = massbalance.MassBalance(massbalance.Config(root))
         self.prop = Propulsion(self.ac, device=device)
+        self.mb = massbalance.MassBalance(massbalance.Config(root, self.prop.tanks))
         self.aero = Aerodynamics(root, device=device)
+        self.ext = ExternalReactions(root, device=device)
         self.P = {}
 
     # ------------------------------------------------------------------ seeding
@@ -125,6 +127,7 @@ class FDM:
         auxiliary.step(P)
         self.prop.step(P, DT)
         self.aero.step(P)
+        self.ext.step(P)
         accelerations.aircraft_step(P)
         accelerations.step(P)
         if "simulation/sim-time-sec" in P:                     # FGFDMExec::IncrTime

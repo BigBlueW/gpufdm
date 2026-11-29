@@ -1,6 +1,6 @@
 """FGAircraft force/moment sum + FGAccelerations (JSBSim 1.3.1), batched.
 
-FGAircraft::Run: Force = aero + prop + ground + external + buoyant (the last three are zero in the air: exact no-ops),
+FGAircraft::Run: Force = aero + prop + ground + external + buoyant (ground and buoyant are zero: exact no-ops),
 same for moments. FGAccelerations::Run (no hold-down, no gravitational torque, no ground contact → the friction
 solver returns before touching anything):
     vPQRidot = Jinv · (M − ω_i × (J · ω_i));      vPQRdot = vPQRidot + ω_i × (Ti2b · Ω)
@@ -27,11 +27,11 @@ def aircraft_step(P):
     for ax in "xyz":
         f = P[f"forces/fb{ax}-aero-lbs"]
         f = f + P[f"forces/fb{ax}-prop-lbs"]
-        P[f"forces/fb{ax}-total-lbs"] = f + zero + zero + zero
+        P[f"forces/fb{ax}-total-lbs"] = f + zero + P.get(f"forces/fb{ax}-external-lbs", zero) + zero
     for ax in "lmn":
         m = P[f"moments/{ax}-aero-lbsft"]
         m = m + P[f"moments/{ax}-prop-lbsft"]
-        P[f"moments/{ax}-total-lbsft"] = m + zero + zero + zero
+        P[f"moments/{ax}-total-lbsft"] = m + zero + P.get(f"moments/{ax}-external-lbsft", zero) + zero
 
 
 def step(P):

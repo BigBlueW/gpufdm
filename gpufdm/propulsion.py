@@ -27,6 +27,7 @@ import math
 import torch
 
 from gpufdm import jsbmath as JM
+from gpufdm import units as U
 from gpufdm.props import canon, indexed
 from gpufdm.xmlfn import Function
 
@@ -36,8 +37,6 @@ ENGINES = {"turbine_engine"}
 THRUSTERS = {"direct"}
 
 OFF, RUN, SPINUP, START, STALL, SEIZE, TRIM = range(7)
-_UNITS = {"IN": 1.0, "FT": 12.0, "M": 1.0 / 0.0254, "LBS": 1.0, "KG": 2.20462262185, "GAL": 1.0, "RAD": 1.0,
-          "DEG": math.pi / 180.0, "LBS/GAL": 1.0, "LBS/MIN": 1.0}
 
 
 def tank_prop(i, leaf):
@@ -50,40 +49,15 @@ def eng_prop(i, leaf):
 
 
 def _num(el, tag, default, unit=None):
-    """FindElementValueAsNumber[ConvertTo]: only the unit conversions these files use."""
-    e = el.find(tag)
+    """FindElementValueAsNumber[ConvertTo] (default when missing)."""
+    e = el.find(tag) if el is not None else None
     if e is None:
         return default
-    v = float(e.text)
-    u = e.get("unit")
-    if u is not None and unit is not None and u != unit:
-        if (u, unit) == ("KG", "LBS"):
-            return v * 2.20462262185
-        if (u, unit) == ("LBS/MIN", "LBS/MIN"):
-            return v
-        raise NotImplementedError(f"unit {u} -> {unit} for <{tag}>")
-    return v
+    return U.convert(float(e.text), e.get("unit"), unit) if unit else float(e.text)
 
 
 def _triplet(el, unit="IN"):
-    if el is None:
-        return [0.0, 0.0, 0.0]
-    u = el.get("unit", unit)
-    if u == unit:
-        f = 1.0
-    elif (u, unit) == ("DEG", "RAD"):
-        f = math.pi / 180.0
-    elif (u, unit) == ("M", "IN"):
-        f = 1.0 / 0.0254
-    elif (u, unit) == ("FT", "IN"):
-        f = 12.0
-    else:
-        raise NotImplementedError(f"unit {u} -> {unit}")
-    out = []
-    for k in ("x", "y", "z") if unit != "RAD" else ("roll", "pitch", "yaw"):
-        e = el.find(k)
-        out.append(0.0 if e is None else float(e.text) * f)
-    return out
+    return U.triplet(el, unit)
 
 
 def _seek(v, target, accel, decel, dt):

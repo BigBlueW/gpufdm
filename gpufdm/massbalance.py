@@ -1,9 +1,10 @@
 """FGMassBalance + the tank terms FGPropulsion hands it (JSBSim 1.3.1), batched in torch float64.
 
-Port of models/FGMassBalance.cpp (Run, GetPointmassInertia, StructuralToBody) and FGPropulsion::GetTanksWeight /
-GetTanksMoment / CalculateTankInertias, for what f16.xml declares: base inertia + empty weight + CG, one point mass
-(pilot, no <form> → zero own inertia), 4 liquid fuel tanks without radius or drain location (so each tank's own
-Ixx/Iyy/Izz is 0 and its CG is its <location>). No gas cells, no child FDMs.
+Port of models/FGMassBalance.cpp (Run, GetPointmassInertia, StructuralToBody, the point-mass shapes) and
+FGPropulsion::GetTanksWeight / GetTanksMoment / CalculateTankInertias: base inertia + empty weight + CG, point masses
+(weight and location read from their properties every frame; own inertia from <form> tube / cylinder / sphere /
+ball or <ixx>…), fuel tanks with drain location (GetXYZ moves from the drain point to the tank CG with the contents)
+and radius ("shrinking snowball" inertia). Units through gpufdm.units (JSBSim's table). No gas cells, no child FDMs.
 
 Timing (FGFDMExec::LoadInputs(eMassBalance) runs before FGMassBalance::Run, and Propulsion burns fuel *after* it):
   - tank weight, moment and inertia use the tank contents left by the previous frame's propulsion
@@ -16,51 +17,82 @@ Writes: inertia/{mass-slugs, weight-lbs, empty-weight-lbs, cg-x/y/z-in, ixx/iyy/
 """
 import torch
 
+from gpufdm import units as U
 from gpufdm.model import f16_root
+from gpufdm.props import indexed
 
 inchtoft = 1.0 / 12.0
 slugtolb = 32.174049
 lbtoslug = 1.0 / slugtolb
-_UNIT = {"IN": 1.0, "LBS": 1.0, "SLUG*FT2": 1.0}
 
 
-def _num(el, tag):
-    e = el.find(tag)
-    if e is None:
-        return 0.0
-    u = e.get("unit")
-    assert u is None or u in _UNIT, f"unit {u} for <{tag}> not handled"
-    return float(e.text) * (_UNIT[u] if u else 1.0)
+def _read_inertia(el):
+    """ReadInertiaMatrix (FGMassBalance.cpp): structural products → body frame."""
+    ixx, iyy, izz, ixy, ixz, iyz = (U.number(el, k, "SLUG*FT2", 0.0) for k in ("ixx", "iyy", "izz", "ixy", "ixz", "iyz"))
+    if el.get("negated_crossproduct_inertia") == "false":
+        return [[ixx, ixy, -ixz], [ixy, iyy, iyz], [-ixz, iyz, izz]]
+    return [[ixx, -ixy, ixz], [-ixy, iyy, -iyz], [ixz, -iyz, izz]]
 
 
-def _triplet(el):
-    u = el.get("unit")
-    assert u is None or u in _UNIT, u
-    return [_num(el, a) for a in ("x", "y", "z")]
+class PointMass:
+    def __init__(self, el, i):
+        self.i = i
+        self.weight = U.number(el, "weight", "LBS")
+        self.loc = U.triplet(el.find("location"), "IN")
+        form = el.find("form")
+        self.shape, self.radius, self.length, self.J = None, 0.0, 0.0, None
+        if form is not None:
+            self.shape = form.get("shape")
+            self.radius = U.number(form, "radius", "FT", 0.0)
+            self.length = U.number(form, "length", "FT", 0.0)
+            assert self.shape in ("tube", "cylinder", "sphere", "ball"), self.shape
+        else:
+            self.J = _read_inertia(el)
+        self.p_w = indexed("inertia/pointmass-weight-lbs", i)
+        self.p_loc = [indexed(f"inertia/pointmass-location-{a}-inches", i) for a in "XYZ"]
+
+    def own_inertia(self, w):
+        """PointMass::CalculateShapeInertia with the current weight (SetPointMassWeight recomputes it), or the
+        <ixx>… matrix of a point mass without <form>; diagonal entries only for shapes."""
+        if self.shape is None:
+            return self.J
+        r, length = self.radius, self.length
+        if self.shape == "tube":
+            xx = (w / (slugtolb)) * r * r
+            yy = (w / (slugtolb * 12)) * (6 * r * r + length * length)
+            zz = yy
+        elif self.shape == "cylinder":
+            xx = (w / (slugtolb * 2)) * r * r
+            yy = (w / (slugtolb * 12)) * (3 * r * r + length * length)
+            zz = yy
+        elif self.shape == "sphere":
+            xx = (w / (slugtolb * 3)) * r * r * 2
+            yy = zz = xx
+        else:
+            xx = (w / (slugtolb * 5)) * r * r * 2
+            yy = zz = xx
+        return [[xx, 0.0, 0.0], [0.0, yy, 0.0], [0.0, 0.0, zz]]
 
 
 class Config:
-    """Everything FGMassBalance / FGPropulsion read from f16.xml (python floats, exactly as parsed)."""
+    """Everything FGMassBalance / FGPropulsion read from the aircraft file (python floats, exactly as parsed)."""
 
-    def __init__(self, root=None):
+    def __init__(self, root=None, tanks=None):
         root = root if root is not None else f16_root()
         mb = root.find("mass_balance")
-        ixx, iyy, izz = _num(mb, "ixx"), _num(mb, "iyy"), _num(mb, "izz")
-        ixy, ixz, iyz = _num(mb, "ixy"), _num(mb, "ixz"), _num(mb, "iyz")
-        if mb.get("negated_crossproduct_inertia") == "false":           # ReadInertiaMatrix
-            self.baseJ = [[ixx, ixy, -ixz], [ixy, iyy, iyz], [-ixz, iyz, izz]]
-        else:
-            self.baseJ = [[ixx, -ixy, ixz], [-ixy, iyy, -iyz], [ixz, -iyz, izz]]
-        self.empty = _num(mb, "emptywt")
-        self.cg0 = next(_triplet(e) for e in mb.findall("location") if e.get("name") == "CG")
-        self.pm = []
-        for e in mb.findall("pointmass"):
-            assert e.find("form") is None and e.find("ixx") is None, "point-mass own inertia not ported"
-            self.pm.append((_num(e, "weight"), _triplet(e.find("location"))))
-        self.tanks = []
-        for t in root.find("propulsion").findall("tank"):
-            assert t.find("drain_location") is None and t.find("radius") is None and t.find("grain_config") is None
-            self.tanks.append((_triplet(t.find("location")), _num(t, "capacity")))
+        self.baseJ = _read_inertia(mb)
+        self.empty = U.number(mb, "emptywt", "LBS", 0.0)
+        self.cg0 = [0.0, 0.0, 0.0]
+        for e in mb.findall("location"):
+            if e.get("name") == "CG":
+                self.cg0 = U.triplet(e, "IN")
+        self.pm = [PointMass(e, i) for i, e in enumerate(mb.findall("pointmass"))]
+        if tanks is None:                               # gpufdm.propulsion.Tank objects
+            from gpufdm.propulsion import Tank
+            prop = root.find("propulsion")
+            tanks = [Tank(t, i) for i, t in enumerate(prop.findall("tank"))] if prop is not None else []
+        self.tanks = tanks
+        assert root.find("buoyant_forces") is None or not len(root.find("buoyant_forces")), "gas cells not ported"
 
 
 def _s2b(r, cg):
@@ -91,42 +123,55 @@ class MassBalance:
 
     def step(self, P):
         c = self.c
-        contents = [P[tank_name(i)] for i in range(len(c.tanks))]
         cg_prev = [P["inertia/cg-x-in"], P["inertia/cg-y-in"], P["inertia/cg-z-in"]]
-        zero = torch.zeros_like(contents[0])
+        zero = torch.zeros_like(cg_prev[0])
+        contents = [P[tank_name(t.i)] for t in c.tanks]
 
-        # FGPropulsion inputs (LoadInputs): GetXYZ() == location exactly (no drain point: d + f·0 == d)
-        tanks_w = zero
+        # FGPropulsion inputs (LoadInputs, before Run: the previous frame's CG for the tank inertia)
+        tanks_w = 0.0                                                      # GetTanksWeight
         for x in contents:
             tanks_w = tanks_w + x
-        tanks_m = [zero, zero, zero]
-        for (loc, _), x in zip(c.tanks, contents):
-            tanks_m = [tanks_m[a] + loc[a] * x for a in range(3)]            # GetXYZ() * GetContents()
-        tankJ = [[zero] * 3 for _ in range(3)]
-        for (loc, _), x in zip(c.tanks, contents):
-            tankJ = _madd(tankJ, _pm_inertia(lbtoslug * x, loc, cg_prev))
-            # tankJ(i,i) += tank->GetIxx() etc. == += 0.0 (liquid tank without radius)
+        tanks_m = [zero, zero, zero]                                       # GetTanksMoment
+        tankJ = [[zero] * 3 for _ in range(3)]                             # CalculateTankInertias
+        for t, x in zip(c.tanks, contents):
+            xyz = t.xyz(x)
+            tanks_m = [tanks_m[a] + xyz[a] * x for a in range(3)]
+            tankJ = _madd(tankJ, _pm_inertia(lbtoslug * x, xyz, cg_prev))
+            ixx, iyy, izz = t.inertia(x)
+            tankJ[0][0] = tankJ[0][0] + ixx
+            tankJ[1][1] = tankJ[1][1] + iyy
+            tankJ[2][2] = tankJ[2][2] + izz
+
+        # point masses: weight and location are properties (writable)
+        pm = []
+        for m in c.pm:
+            w = P[m.p_w] if m.p_w in P else m.weight
+            loc = [P[k] if k in P else v for k, v in zip(m.p_loc, m.loc)]
+            pm.append((m, w, loc))
 
         # FGMassBalance::Run
-        pm_w = 0.0
-        for w, _ in c.pm:
-            pm_w += w
+        pm_w = 0.0                                                          # GetTotalPointMassWeight
+        for _, w, _ in pm:
+            pm_w = pm_w + w
         weight = c.empty + tanks_w + pm_w                    # + GasMass*slugtolb (0) + ChildFDMWeight (0)
         weight = weight + 0.0 * slugtolb + 0.0
+        weight = weight + zero if not torch.is_tensor(weight) else weight
         mass = lbtoslug * weight
-        pm_m = [0.0, 0.0, 0.0]
-        for w, loc in c.pm:
+        pm_m = [0.0, 0.0, 0.0]                                              # GetPointMassMoment
+        for _, w, loc in pm:
             pm_m = [pm_m[a] + w * loc[a] for a in range(3)]
         inv_w = 1.0 / weight
         cg = [((c.empty * c.cg0[a] + pm_m[a]) + tanks_m[a] + 0.0) * inv_w for a in range(3)]
 
         J = [[torch.full_like(zero, c.baseJ[i][j]) for j in range(3)] for i in range(3)]
         J = _madd(J, _pm_inertia(lbtoslug * c.empty, c.cg0, cg))
-        pmJ = [[zero] * 3 for _ in range(3)]
-        for w, loc in c.pm:
-            pmJ = _madd(pmJ, _pm_inertia(lbtoslug * w, loc, cg))
-            # += pm->GetPointMassInertia(): all zeros (ReadInertiaMatrix of an element without ixx...: ±0.0)
-        J = _madd(J, pmJ)
+        if pm:                                                              # CalculatePMInertias
+            pmJ = [[zero] * 3 for _ in range(3)]
+            for m, w, loc in pm:
+                pmJ = _madd(pmJ, _pm_inertia(lbtoslug * w, loc, cg))
+                own = m.own_inertia(w)
+                pmJ = [[pmJ[i][j] + own[i][j] for j in range(3)] for i in range(3)]
+            J = _madd(J, pmJ)
         J = _madd(J, tankJ)
         # += GasInertia (zero matrix): exact no-op
 
@@ -146,7 +191,7 @@ class MassBalance:
         P["inertia/mass-slugs"] = mass
         P["inertia/empty-weight-lbs"] = torch.full_like(zero, c.empty)
         for a, ax in enumerate("xyz"):
-            P[f"inertia/cg-{ax}-in"] = cg[a]
+            P[f"inertia/cg-{ax}-in"] = cg[a] if torch.is_tensor(cg[a]) else torch.full_like(zero, cg[a])
         P["inertia/ixx-slugs_ft2"], P["inertia/iyy-slugs_ft2"], P["inertia/izz-slugs_ft2"] = Ixx, Iyy, Izz
         P["inertia/ixy-slugs_ft2"] = -J[0][1]
         P["inertia/ixz-slugs_ft2"] = J[0][2]          # FGMassBalance::GetIxz returns +mJ(1,3) (no minus sign)

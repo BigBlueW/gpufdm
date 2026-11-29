@@ -129,6 +129,7 @@ class FDM(F.FDM):
         auxiliary.step(P)
         self.prop.step(P, dt)
         self.aero.step(P)
+        self.ext.step(P)
         accelerations.aircraft_step(P)
         accelerations.step(P)
 
