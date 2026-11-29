@@ -19,7 +19,7 @@ from gpufdm import accelerations, atmosphere, auxiliary, inertial, massbalance, 
 from gpufdm import jsbmath as JM
 from gpufdm.aerodynamics import Aerodynamics
 from gpufdm.fcs import FCS
-from gpufdm.model import engine_root, f16_root
+from gpufdm.model import load_aircraft
 from gpufdm.propulsion import Propulsion
 
 DT = 1.0 / 60.0
@@ -60,11 +60,15 @@ def runic_pitch_integrator(theta0=0.0, phi0=0.0):
 
 
 class FDM:
-    def __init__(self, device="cpu"):
+    def __init__(self, device="cpu", n=None, aircraft="f16"):
         self.device = device
-        root = f16_root()
-        self.fcs = FCS(root)
-        self.prop = Propulsion(root, engine_root(), device=device)
+        self.aircraft = aircraft
+        self.ac = load_aircraft(aircraft)
+        root = self.ac.root
+        self.fcs = FCS(self.ac)
+        self.mb = massbalance.MassBalance(massbalance.Config(root))
+        assert len(self.ac.engines) == 1, "one engine only (for now)"
+        self.prop = Propulsion(root, self.ac.engines[0]["doc"], device=device)
         self.aero = Aerodynamics(root, device=device)
         self.P = {}
 
@@ -111,8 +115,8 @@ class FDM:
         propagate.step(P, DT)
         inertial.step(P)
         atmosphere.step(P)
-        self.fcs.step(P)
-        massbalance.step(P)
+        self.fcs.step(P, DT)
+        self.mb.step(P)
         auxiliary.step(P)
         self.prop.step(P, DT)
         self.aero.step(P)
@@ -132,10 +136,7 @@ class GraphedFDM(FDM):
     """
 
     def _module_state(self):
-        refs = []
-        for c in self.fcs.components:
-            if c.type == "pid":
-                refs += [(c, "in_prev"), (c, "in_prev2"), (c, "i_total")]
+        refs = list(self.fcs.state_refs())
         refs += [(self.prop, a) for a in ("n1", "n2", "ff", "n2norm", "aug", "contents", "starved", "off", "ff_prop", "refuel")]
         return refs
 

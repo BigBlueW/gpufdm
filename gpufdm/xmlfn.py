@@ -13,6 +13,8 @@ import xml.etree.ElementTree as ET
 
 import torch
 
+from gpufdm.props import canon
+
 DTYPE = torch.float64
 
 
@@ -23,11 +25,11 @@ def _numbers(text):
 class Table:
     """1D (row), 2D (row × column) or 3D (row × column × table) lookup, batched over the keys."""
 
-    def __init__(self, el, device=None):
+    def __init__(self, el, device=None, prefix=None):
         self.name = el.get("name")
         self.vars = {}
         for iv in el.findall("independentVar"):
-            self.vars[iv.get("lookup", "row")] = iv.text.strip()
+            self.vars[iv.get("lookup", "row")] = _hash(canon(iv.text), prefix)
         datas = el.findall("tableData")
         dev = device
         if "table" in self.vars:                              # 3D: one 2D table per breakpoint
@@ -166,24 +168,34 @@ def _interp1d(kids):
     return f
 
 
-def compile_node(el, device=None):
-    """One element of a function body → callable(get)."""
+def _hash(name, prefix):
+    """'#' in a property name is replaced by the owner's number (engine, tank ...; FGFunction Prefix)."""
+    if "#" in name:
+        if prefix is None:
+            raise ValueError(f"'#' in {name} outside an indexed element")
+        name = name.replace("#", str(prefix))
+    return canon(name)
+
+
+def compile_node(el, device=None, prefix=None):
+    """One element of a function body → callable(get). prefix: the number '#' stands for."""
     tag = _ALIAS.get(el.tag, el.tag)
     if tag == "pi":
         return lambda get: torch.as_tensor(math.pi, dtype=DTYPE)
     if tag == "property":
+        assert el.get("apply") is None, "<property apply=...> (template functions) not supported"
         name = el.text.strip()
         if name.startswith("-"):
-            name = name[1:]
+            name = _hash(name[1:], prefix)
             return lambda get: -get(name)
+        name = _hash(name, prefix)
         return lambda get: get(name)
     if tag == "value":
         v = float(el.text)
         return lambda get: torch.as_tensor(v, dtype=DTYPE)
     if tag == "table":
-        t = Table(el, device)
-        return t
-    kids = [compile_node(k, device) for k in el if k.tag != "description"]
+        return Table(el, device, prefix)
+    kids = [compile_node(k, device, prefix) for k in el if k.tag != "description"]
     if tag == "product":
         def f(get):
             out = kids[0](get)
@@ -288,11 +300,11 @@ def compile_node(el, device=None):
 class Function:
     """A named <function>: its body is exactly one element."""
 
-    def __init__(self, el, device=None):
-        self.name = el.get("name")
+    def __init__(self, el, device=None, prefix=None):
+        self.name = None if el.get("name") is None else _hash(el.get("name"), prefix)
         body = [k for k in el if k.tag != "description"]
         assert len(body) == 1, (self.name, [k.tag for k in body])
-        self.node = compile_node(body[0], device)
+        self.node = compile_node(body[0], device, prefix)
 
     def __call__(self, get):
         return self.node(get)

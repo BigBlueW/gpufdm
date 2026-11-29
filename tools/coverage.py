@@ -92,7 +92,12 @@ def jsbsim_check(name):
     """Does JSBSim 1.3.1 load the aircraft and fly 1 s from an air start without NaN? None if fine."""
     import math
 
+    import tempfile
+
     import jsbsim
+    cwd = os.getcwd()
+    tmp = tempfile.mkdtemp(prefix="gpufdm_cov_")
+    os.chdir(tmp)                               # some aircraft carry <output> directives that write CSV files
     try:
         jsbsim.FGJSBBase().debug_lvl = 0
         f = jsbsim.FGFDMExec(None)
@@ -109,6 +114,8 @@ def jsbsim_check(name):
         return None
     except Exception as e:                      # noqa: BLE001
         return f"{type(e).__name__}: {str(e).splitlines()[0][:100]}"
+    finally:
+        os.chdir(cwd)
 
 
 def main():

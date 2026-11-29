@@ -36,6 +36,7 @@ import torch
 from gpufdm import accelerations, atmosphere, auxiliary, inertial, massbalance, propagate
 from gpufdm import fdm as F
 from gpufdm import ic as IC
+from gpufdm.props import indexed
 from gpufdm.propulsion import tank_prop
 
 SKIP_PREFIX = ("contact/", "orbital/")      # uninitialised memory in JSBSim after load (as are the two below); never read
@@ -46,7 +47,7 @@ GEAR_UP = ("gear/gear-cmd-norm", "gear/gear-pos-norm",
            "gear/unit/pos-norm", "gear/unit[1]/pos-norm", "gear/unit[2]/pos-norm")
 IN2FT = 1.0 / 12.0
 
-_TEMPLATE = None
+_TEMPLATE = {}
 
 
 class _Tracked(dict):
@@ -66,24 +67,57 @@ class _Tracked(dict):
         super().update(d)
 
 
-def loaded_template():
-    """{property: value} of a JSBSim F-16 right after load_model("f16") + set_dt(1/60), as golden/driver.py creates it."""
-    global _TEMPLATE
-    if _TEMPLATE is None:
+def referenced_properties(ac):
+    """Every token that looks like a property path in the aircraft's resolved XML (text and attribute values)."""
+    import re
+    from gpufdm.props import canon
+    pat = re.compile(r"^-?/?[A-Za-z_][\w\-\.\[\]/]*/[\w\-\.\[\]]+$")
+    docs = [ac.root] + [e["doc"] for e in ac.engines if e["doc"] is not None] + \
+        [e["thruster_doc"] for e in ac.engines if e["thruster_doc"] is not None]
+    out = set()
+    for d in docs:
+        for el in d.iter():
+            for t in [el.text or ""] + list(el.attrib.values()):
+                for tok in t.split():
+                    if pat.match(tok) and "#" not in tok:
+                        out.add(canon(tok.lstrip("-")))
+    return out
+
+
+def loaded_template(aircraft="f16"):
+    """{property: value} of a JSBSim aircraft right after load_model + set_dt(1/60), as golden/driver.py creates it
+    (from JSBSIM_AIRCRAFT_PATH when that is set, like gpufdm.model and the driver)."""
+    import os
+    key = (os.environ.get("JSBSIM_AIRCRAFT_PATH"), aircraft)
+    if key not in _TEMPLATE:
         import jsbsim
         jsbsim.FGJSBBase().debug_lvl = 0
         f = jsbsim.FGFDMExec(None)
         f.set_debug_level(0)
-        f.load_model("f16")
+        if key[0]:
+            f.set_aircraft_path(key[0])
+        f.load_model(aircraft)
         f.set_dt(F.DT)
         names = [ln.split(" (")[0].strip() for ln in f.query_property_catalog("").splitlines() if ln.strip()]
-        _TEMPLATE = {n: f[n] for n in names if not n.startswith(SKIP_PREFIX) and not n.endswith(SKIP_SUFFIX)}
-    return _TEMPLATE
+        # the catalog lists only leaves registered through FGPropertyManager: a component output that also has
+        # children (a PID's .../initial-integrator-value) and plain tree nodes (/sim/...) are missing. Add every
+        # property path the aircraft's XML mentions that exists in the loaded tree.
+        pm = f.get_property_manager()
+        from gpufdm.model import load_aircraft
+        from gpufdm.props import canon
+        seen = set(names)
+        for n in sorted(referenced_properties(load_aircraft(aircraft))):
+            if n not in seen and pm.hasNode(n):
+                names.append(n)
+                seen.add(n)
+        _TEMPLATE[key] = {canon(n): f[n] for n in names
+                          if not n.startswith(SKIP_PREFIX) and not n.endswith(SKIP_SUFFIX)}
+    return _TEMPLATE[key]
 
 
 class FDM(F.FDM):
-    def __init__(self, device="cpu", n=None):
-        super().__init__(device)
+    def __init__(self, device="cpu", n=None, aircraft="f16"):
+        super().__init__(device, n, aircraft)
 
     # ------------------------------------------------------------------ engine phases before tpRun
     def _engine_outputs(self, P, thrust, n1, n2, ff_pps):
@@ -154,8 +188,8 @@ class FDM(F.FDM):
         propagate.step(P, dt, integrate=integrate)
         inertial.step(P)
         atmosphere.step(P)
-        self.fcs.step(P)
-        massbalance.step(P)
+        self.fcs.step(P, dt)
+        self.mb.step(P)
         auxiliary.step(P)
         engine(P, dt)
         self.aero.step(P)
@@ -184,7 +218,7 @@ class FDM(F.FDM):
         mask = mask.to(self.device)
         idx = torch.nonzero(mask).flatten()                      # the one host sync of a masked reset
         if getattr(self, "_scratch", None) is None:
-            self._scratch = FDM(self.device)
+            self._scratch = FDM(self.device, aircraft=self.aircraft)
         sc = self._scratch
         sc._reset_all(ic.to(self.device).index_select(0, idx),
                       None if refuel is None else refuel.to(self.device).index_select(0, idx), gear_up)
@@ -216,7 +250,7 @@ class FDM(F.FDM):
         ic = ic.to(device=self.device, dtype=torch.float64)
         like = ic[:, 0]
         self._refuel = None if refuel is None else refuel.to(self.device, torch.bool)
-        P = _Tracked({n: torch.full_like(like, v) for n, v in loaded_template().items()})
+        P = _Tracked({n: torch.full_like(like, v) for n, v in loaded_template(self.aircraft).items()})
         for a in "xyz":
             P[f"_acc/body-accel-{a}"] = torch.zeros_like(like)      # FGAccelerations::InitModel
         IC.set_initial_state(IC.resolve(ic), P)
@@ -240,7 +274,11 @@ class FDM(F.FDM):
         P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + F.DT
         self._run(P, F.DT, self._engine_spinup, integrate=True)
 
-        # 4. set-running: GetSteadyState converges to N1 = N2 = 100 (throttle 1), military thrust
+        # 4. set-running: FGPropulsion::SetEngineRunning also sets the FCS mixture command and position to 1
+        for i in range(len(self.ac.engines)):
+            P[indexed("fcs/mixture-cmd-norm", i)] = torch.ones_like(like)
+            P[indexed("fcs/mixture-pos-norm", i)] = torch.ones_like(like)
+        # GetSteadyState converges to N1 = N2 = 100 (throttle 1), military thrust
         full = torch.full_like(like, 100.0)
         thrust = self._mil_thrust(P, torch.ones_like(like))
         total = P["propulsion/total-fuel-lbs"]                  # GetSteadyState does not re-sum the tanks: the
