@@ -96,6 +96,11 @@ that must match numpy code bit for bit.
 - **The attitude quaternion is not renormalised**: below an error of 1e-10 JSBSim skips Normalize, so every rotation
   matrix carries the |q|² factor; the port must not normalise "for cleanliness".
 - **The IC leaves a steady wind of ~1e-13 fps** (the residue of solving for vc-kts), so α differs at the 1e-11 level.
+- **`<mod>` with a divisor that truncates to 0 kills JSBSim** (`static_cast<int>(a) % static_cast<int>(b)`: SIGFPE,
+  the whole process exits) whenever |b| < 1; |a| or |b| beyond the int range is undefined behaviour too. The port
+  returns NaN there; `tests/test_xmlfn_jsbsim.py` keeps its inputs out of that range.
+- **Known limitation, torch on the CPU**: the vectorised `torch.fmod` computes a − trunc(a/b)·b and returns NaN once
+  |a/b| exceeds about 2^52 (C `fmod` and CUDA are exact), so `<fmod>` and cyclic `clipto` are not exact there.
 
 ## Validation
 
