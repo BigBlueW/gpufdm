@@ -26,6 +26,7 @@ import re
 import torch
 
 from gpufdm import jsbmath as JM
+from gpufdm import probe
 from gpufdm.props import canon, indexed, mk_property_name
 from gpufdm.xmlfn import Function, Table, compile_node
 
@@ -324,7 +325,10 @@ class Component:
             return out
         vmin, vmax = _like(self.clip[0](P), out), _like(self.clip[1](P), out)
         rng = vmax - vmin
+        probe.hit("fcs.clip_low", out < vmin)
+        probe.hit("fcs.clip_high", out > vmax)
         if self.cyclic:
+            probe.hit("fcs.clip_cyclic")
             v = out - vmin
             cyc = torch.fmod(v, torch.where(rng != 0.0, rng, torch.ones_like(rng))) + vmin
             cyc = torch.where(cyc < vmin, cyc + rng, cyc)
@@ -335,6 +339,7 @@ class Component:
 
     def _delay(self, out):
         """FGFCSComponent::Delay: store, advance the index (wrapping at delay), read the oldest."""
+        probe.hit("fcs.delay")
         rows = torch.arange(out.shape[0], device=out.device)
         buf = self.d_buf.clone()
         buf[rows, self.d_index] = out
@@ -350,6 +355,8 @@ class Component:
     def run(self, P):
         t = self.type
         dt = self.dt
+        if probe.ON:
+            probe.hit("fcs.type:" + t)
         if t == "pure_gain":
             out = self.gain(P) * self.inputs[0](P)
         elif t == "scheduled_gain":
@@ -384,6 +391,7 @@ class Component:
                 out = torch.where(c, _like(val(P), like), out)
                 decided = decided | c
             out = torch.where(decided, out, default)
+            probe.hit("fcs.switch_test_passed", decided)
             if self.delay:
                 out = self._delay(out)
         elif t == "kinematic":
@@ -399,6 +407,7 @@ class Component:
         elif t == "deadband":
             x = self.inputs[0](P)
             half = 0.5 * _like(self.width(P), x)
+            probe.hit("fcs.deadband_inside", x.abs() <= half)
             out = torch.where(x < -half, (x + half) * self.db_gain,
                               torch.where(x > half, (x - half) * self.db_gain, torch.zeros_like(x)))
         elif t == "actuator":
@@ -449,6 +458,7 @@ class Component:
         # FGFilter::Run: the first run (Initialize) does not read the input: every history := Output := Input,
         # the member, which is still 0 (constructor / ResetPastStates)
         init = self.f_init
+        probe.hit("fcs.filter_first_run", init)
         x = torch.where(init, self.f_input, x_new)
         y = torch.where(init, self.f_input, y)
         self.f_out2 = torch.where(init, y, self.f_out1)
@@ -480,6 +490,7 @@ class Component:
             if self.rate_decr is not None:
                 r = -_like(self.rate_decr(P), x)
                 lim = torch.where(delta < dt * r, self.a_rate + r * dt, lim)
+            probe.hit("fcs.actuator_rate_limited", init & (lim != out))
             out = torch.where(init, lim, out)
             self.a_rate = out
         if self.deadband_width != 0.0:
@@ -490,6 +501,7 @@ class Component:
             up = torch.maximum(prev, out - 0.5 * self.hysteresis_width)
             dn = torch.minimum(prev, out + 0.5 * self.hysteresis_width)
             hy = torch.where(out > prev, up, torch.where(out < prev, dn, out))
+            probe.hit("fcs.actuator_hysteresis_hold", init & (hy != out))
             out = torch.where(init, hy, out)
             self.a_hyst = out
         if self.bias != 0.0:
@@ -517,6 +529,7 @@ class Component:
         if self.delay:
             out = self._delay(out)
         if self.bits != 0:
+            probe.hit("fcs.sensor_quantize_clamped", (out < self.q_min) | (out > self.q_max))
             out = torch.clamp(out, min=self.q_min)
             out = torch.where(out > self.q_max, torch.full_like(out, self.q_max), out)
             q = torch.trunc((out - self.q_min) / self.granularity)     # (int)(portion / granularity)
@@ -534,6 +547,7 @@ class Component:
                 if self.exclusive:
                     apply = apply & ~done
                 done = done | apply
+            probe.hit("fcs.distributor_case_applied", apply)
             for p, val in pairs:
                 v = _like(val(P), like)
                 P[p] = torch.where(apply, v, P[p]) if p in P else torch.where(apply, v, torch.zeros_like(v))
@@ -554,6 +568,8 @@ class Component:
         else:
             d = torch.zeros_like(x)
         d = torch.where(integrate, d, torch.zeros_like(d))
+        probe.hit("fcs.pid_integrating", integrate)
+        probe.hit("fcs.pid_reset", test < 0.0)
         self.i_total = torch.where(test < 0.0, torch.zeros_like(x), self.i_total)
         self.i_total = self.i_total + self.ki(P) * dt * d
         kp, kd = self.kp(P), self.kd(P)
@@ -603,6 +619,8 @@ class Component:
             stepped = torch.where(out < x, out + dt0 * rate, out - dt0 * rate)
             new_out = torch.where(instant, x, torch.where(partial, stepped, this_in))
             new_dt0 = torch.where(instant, torch.zeros_like(dt0), dt0 - torch.where(partial, dt0, this_dt))
+            probe.hit("fcs.kinematic_moving", active)
+            probe.hit("fcs.kinematic_partial_step", active & partial & ~instant)
             out = torch.where(active, new_out, out)
             dt0 = torch.where(active, new_dt0, dt0)
         return out
@@ -651,6 +669,7 @@ class Channel:
             for c in self.components:
                 c.run(P)
             return
+        probe.hit("fcs.channel_skipped", ~on)
         # masked: run everything, keep the old property values and states where the channel does not execute
         keys = self.writes()
         old_p = {k: P[k] for k in keys if k in P}

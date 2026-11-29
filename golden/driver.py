@@ -45,7 +45,7 @@ def new_fdm(dt=DT, aircraft="f16"):
     f.set_debug_level(0)
     if os.environ.get("JSBSIM_AIRCRAFT_PATH"):   # another aircraft directory (gpufdm/model.py reads the same variable)
         f.set_aircraft_path(os.environ["JSBSIM_AIRCRAFT_PATH"])
-    f.load_model(aircraft)
+    assert f.load_model(aircraft), f"JSBSim could not load {aircraft}"
     f.set_dt(dt)
     return f
 
@@ -87,12 +87,14 @@ class Aircraft:
         self.aircraft = aircraft
         self.fdm = None
 
-    def reset(self, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts, refuel=False, gear_up=False):
+    def reset(self, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts, refuel=False, gear_up=False, overrides=None):
         """refuel: propulsion/refuel = 1 from the starter frame on (unlimited fuel); default off (fuel burns).
         gear_up: landing gear retracted right after run_ic(); default off (the gear stays down, as loaded)."""
         self.fdm = f = new_fdm(self.dt, self.aircraft)
         self.n_eng = n_engines(f)
         pm = f.get_property_manager()
+        for k, v in (overrides or {}).items():          # e.g. a tank's contents-lbs (tools/vs_jsbsim.py --set)
+            f[k] = float(v)
         write_ic(f, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts)
         f.run_ic()
         if gear_up:

@@ -152,11 +152,12 @@ class FDM(F.FDM):
         self.prop.refuel[rows] = True
 
     # ------------------------------------------------------------------ reset
-    def reset(self, ic, mask=None, refuel=None, gear_up=False):
-        """ic [n, 5]. mask [n] bool (optional, after a first full reset): only those rows are re-initialised.
+    def reset(self, ic, mask=None, refuel=None, gear_up=False, overrides=None):
+        """ic [n, 5]. overrides: {property: value} written right after load (golden/driver.py Aircraft.reset). mask [n] bool (optional, after a first full reset): only those rows are re-initialised.
         refuel [n] bool (optional): propulsion/refuel = 1 for those aircraft (golden/driver.py Aircraft.reset(refuel=True):
         set before the starter frame, so refuelling starts in it), kept in Propulsion.refuel afterwards.
         gear_up: landing gear retracted right after RunIC, for every reset row (golden/driver.py gear_up=True)."""
+        self._overrides = dict(overrides or {})
         if mask is not None:
             return self._reset_rows(ic, mask, refuel, gear_up)
         return self._reset_all(ic, refuel, gear_up)
@@ -204,9 +205,18 @@ class FDM(F.FDM):
         P = _Tracked({n: torch.full_like(like, v) for n, v in loaded_template(self.aircraft).items()})
         for a in "xyz":
             P[f"_acc/body-accel-{a}"] = torch.zeros_like(like)      # FGAccelerations::InitModel
+        from gpufdm.props import canon
+        for k, v in getattr(self, "_overrides", {}).items():       # property writes right after load
+            k = canon(k)
+            if k.startswith("propulsion/tank") and k.endswith("/contents-lbs"):
+                t = next(t for t in self.prop.tanks if tank_prop(t.i, "contents-lbs") == k)
+                v = min(float(v), t.capacity)                       # FGTank::SetContents
+            P[k] = torch.full_like(like, float(v))
         IC.set_initial_state(IC.resolve(ic), P)
         self.fcs.reset(like)
         self.prop.refuel = None
+        self.prop.dump = None
+        self.prop.active = -1                                     # active_engine is -1 until the driver sets it
         self.prop.reset_to_ic(P)
 
         # 2. RunIC: two passes at dt = 0, then InitializeDerivatives
@@ -231,8 +241,11 @@ class FDM(F.FDM):
             P["simulation/frame"] = P["simulation/frame"] + 1.0
         self._run(P, F.DT, integrate=True)
 
-        # 4. propulsion/active_engine = 1 (no effect on the dynamics), propulsion/set-running = -1
+        # 4. propulsion/active_engine = 1 (later starter/cutoff writes reach only engine 1 of a multi-engine
+        #    aircraft), propulsion/set-running = -1
+        self.prop.active = 1 if len(self.prop.engines) > 1 else -1
         self.prop.init_running(P, F.DT)
+        self.prop._write_flags(P)
 
         # 5. commands
         F.write_cmd(P, torch.tensor([RESET_CMD], dtype=torch.float64, device=like.device).repeat(like.shape[0], 1),

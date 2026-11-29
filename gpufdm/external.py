@@ -10,6 +10,7 @@ The magnitudes are 0 unless something writes them (the F-16's hook and pushback 
 import torch
 
 from gpufdm import jsbmath as JM
+from gpufdm import probe
 from gpufdm import units as U
 from gpufdm.xmlfn import Function
 
@@ -48,6 +49,9 @@ class _Item:
             else (P[self.mag_prop] if self.mag_prop in P else torch.zeros_like(like))
         d = [P[k] if k in P else torch.full_like(like, v) for k, v in zip(self.dir_props, self.dir0)]
         v = [mag * d[0], mag * d[1], mag * d[2]]
+        probe.hit("ext.nonzero_magnitude", mag != 0.0)
+        if self.frame is not None:
+            probe.hit("ext.cfg_rotated_frame")
         T = self._T(P)
         z = torch.zeros_like(like)
         if self.kind == "force":

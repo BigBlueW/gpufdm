@@ -18,6 +18,7 @@ whatever the functions reference; _aux/Tw2b and _aux/Tb2w (FGAuxiliary's matrice
 import torch
 
 from gpufdm import jsbmath as JM
+from gpufdm import probe
 from gpufdm import units as U
 from gpufdm.xmlfn import Function
 
@@ -122,6 +123,7 @@ class Aerodynamics:
         safe_q = torch.where(qbar > 1.0, qbar, torch.ones_like(qbar))
         cl = prev_lift / (Sw * safe_q)
         cache["aero/cl-squared"] = torch.where(qbar > 1.0, cl * cl, prev_clsq)
+        probe.hit("aero.qbar_le_1", qbar <= 1.0)
 
         for f in self.pre:
             v = f(get)
@@ -130,6 +132,7 @@ class Aerodynamics:
             f.write_tables(cache)
 
         twovel = 2.0 * vt
+        probe.hit("aero.vt_zero", twovel == 0)
         safe = torch.where(twovel != 0, twovel, torch.ones_like(twovel))
         # JSBSim keeps the previous value when vt == 0
         cache["aero/bi2vel"] = torch.where(twovel != 0, JM.rdiv(span, safe) if not torch.is_tensor(span) else span / safe,
@@ -143,8 +146,11 @@ class Aerodynamics:
             safe_a = torch.where(amax != 0, amax, torch.ones_like(amax))
             stall = torch.where(alpha > 0.85 * amax, 10 * (alpha / safe_a - 0.85), z)
             cache["systems/stall-warn-norm"] = torch.where(amax != 0, stall, P.get("systems/stall-warn-norm", z))
+            probe.hit("aero.stall_warning", (amax != 0) & (alpha > 0.85 * amax))
         if self.alphahystmax != 0.0 and self.alphahystmin != 0.0:
             prev = P.get("aero/stall-hyst-norm", z)
+            probe.hit("aero.hyst_set", alpha > self.alphahystmax)
+            probe.hit("aero.hyst_reset", alpha < self.alphahystmin)
             cache["aero/stall-hyst-norm"] = torch.where(alpha > self.alphahystmax, torch.ones_like(z),
                                                         torch.where(alpha < self.alphahystmin, z, prev))
 
@@ -187,6 +193,22 @@ class Aerodynamics:
                 return [-v[0], v[1], -v[2]]
             return JM.mv(Ts2b, [-v[0], v[1], -v[2]])          # stability
 
+        if self.force_type == "body":
+            probe.hit("aero.cfg_force_body")
+        elif self.force_type == "wind":
+            probe.hit("aero.cfg_force_wind")
+        elif self.force_type == "axial-normal":
+            probe.hit("aero.cfg_force_axial_normal")
+        else:
+            probe.hit("aero.cfg_force_stability")
+        if self.moment_type == "stability":
+            probe.hit("aero.cfg_moment_stability")
+        elif self.moment_type == "wind":
+            probe.hit("aero.cfg_moment_wind")
+        if any(self.axes[i][1] for i in range(3)):
+            probe.hit("aero.cfg_apply_at_cg")
+        if self.rp_shift is not None:
+            probe.hit("aero.cfg_rp_shift")
         F = to_body(Fn, self.force_type)
         Fat = to_body(Fcg, self.force_type)
 

@@ -22,7 +22,7 @@ from gpufdm.external import ExternalReactions
 from gpufdm.fcs import FCS
 from gpufdm.model import load_aircraft
 from gpufdm.props import indexed
-from gpufdm.propulsion import Propulsion
+from gpufdm.propulsion import Propulsion, tank_prop
 
 DT = 1.0 / 60.0
 CMD = ("fcs/aileron-cmd-norm", "fcs/elevator-cmd-norm", "fcs/rudder-cmd-norm", "fcs/throttle-cmd-norm")
@@ -123,6 +123,23 @@ class FDM:
             e.aug = P[e.thr_cmd] > 1.0
             e.ff = P[e.p["fuel-flow-rate-pps"]] * 3600.0
         self.P = P
+
+    # ------------------------------------------------------------------ property writes
+    def set_property(self, name, value, rows=None):
+        """Write a property between frames, with the side effects JSBSim's tied setter has (engine starter,
+        cutoff, stall/seize flags, injection, refuel, fuel dump, tank contents ...). value: float or [n] tensor;
+        rows: [n] bool (default all)."""
+        from gpufdm.props import canon
+        name = canon(name)
+        like = next(iter(self.P.values()))
+        v = value.to(like) if torch.is_tensor(value) else torch.full_like(like, float(value))
+        rows = torch.ones_like(like, dtype=torch.bool) if rows is None else rows.to(like.device)
+        self.prop.set_property(self.P, name, v, rows)
+        old = self.P.get(name, torch.zeros_like(like))
+        self.P[name] = torch.where(rows, v, old)
+        for t in self.prop.tanks:                                     # SetContents caps at the capacity
+            if name == tank_prop(t.i, "contents-lbs"):
+                self.P[name] = self.prop.contents[:, t.i]
 
     # ------------------------------------------------------------------ one frame
     def step(self, cmd):
