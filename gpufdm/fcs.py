@@ -74,6 +74,7 @@ _OPS = {"==": torch.eq, "eq": torch.eq, "EQ": torch.eq, "!=": torch.ne, "ne": to
 
 
 def _prop_name(name):
+    name = name or ""                                # FGFCSComponent: Name = "" → "fcs/"
     return canon(name) if "/" in name else "fcs/" + mk_property_name(name, True)
 
 

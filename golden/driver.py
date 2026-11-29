@@ -39,15 +39,35 @@ INIT_CMD = (0.0, 0.0, 0.0, 0.8)
 ORIGIN = (23.060552, 121.948555)          # lat, lon (deg) of the single-aircraft golden runs
 
 
-def new_fdm(dt=DT):
+def new_fdm(dt=DT, aircraft="f16"):
     jsbsim.FGJSBBase().debug_lvl = 0
     f = jsbsim.FGFDMExec(None)
     f.set_debug_level(0)
-    if os.environ.get("JSBSIM_AIRCRAFT_PATH"):   # another f16.xml (gpufdm/model.py reads the same variable)
+    if os.environ.get("JSBSIM_AIRCRAFT_PATH"):   # another aircraft directory (gpufdm/model.py reads the same variable)
         f.set_aircraft_path(os.environ["JSBSIM_AIRCRAFT_PATH"])
-    f.load_model("f16")
+    f.load_model(aircraft)
     f.set_dt(dt)
     return f
+
+
+def n_engines(f):
+    """FGPropulsion engine count: one fcs/throttle-cmd-norm[i] per engine (FGFCS::AddThrottle)."""
+    pm = f.get_property_manager()
+    n = 0
+    while pm.hasNode(f"fcs/throttle-cmd-norm[{n}]"):
+        n += 1
+    return n
+
+
+def gear_up_props(f):
+    """The F-16's GEAR_UP_PROPS, generalised: gear-cmd/pos-norm and every gear/unit[i]/pos-norm that exists."""
+    pm = f.get_property_manager()
+    out = [p for p in ("gear/gear-cmd-norm", "gear/gear-pos-norm") if pm.hasNode(p)]
+    i = 0
+    while pm.hasNode(f"gear/unit[{i}]/pos-norm"):
+        out.append(f"gear/unit[{i}]/pos-norm")
+        i += 1
+    return out
 
 
 def write_ic(f, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts):
@@ -62,36 +82,45 @@ def write_ic(f, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts):
 
 
 class Aircraft:
-    def __init__(self, dt=DT):
+    def __init__(self, dt=DT, aircraft="f16"):
         self.dt = dt
+        self.aircraft = aircraft
         self.fdm = None
 
     def reset(self, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts, refuel=False, gear_up=False):
         """refuel: propulsion/refuel = 1 from the starter frame on (unlimited fuel); default off (fuel burns).
         gear_up: landing gear retracted right after run_ic(); default off (the gear stays down, as loaded)."""
-        self.fdm = f = new_fdm(self.dt)
+        self.fdm = f = new_fdm(self.dt, self.aircraft)
+        self.n_eng = n_engines(f)
+        pm = f.get_property_manager()
         write_ic(f, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts)
         f.run_ic()
         if gear_up:
-            for p in GEAR_UP_PROPS:
+            for p in (GEAR_UP_PROPS if self.aircraft == "f16" else gear_up_props(f)):
                 f[p] = 0.0
-        f["propulsion/starter_cmd"] = 1
+        if pm.hasNode("propulsion/starter_cmd"):          # tied only when there are turbine or piston engines
+            f["propulsion/starter_cmd"] = 1
         if refuel:
             f["propulsion/refuel"] = 1
         f.run()
         f["propulsion/active_engine"] = True
         f["propulsion/set-running"] = -1
-        for p, v in zip(CMD_PROPS, INIT_CMD):
-            f[p] = v
+        self.command(INIT_CMD, clamp=False)
 
-    def command(self, cmd4):
-        """aileron, elevator, rudder, throttle (normalised), clamped to [-1, 1] / [0, 1]."""
-        a, e, r, t = cmd4
+    def command(self, cmd4, clamp=True):
+        """aileron, elevator, rudder, throttle (normalised), clamped to [-1, 1] / [0, 1]; the throttle goes to
+        every engine (fcs/throttle-cmd-norm[i])."""
+        a, e, r, t = (float(x) for x in cmd4)
+        if clamp:
+            a, e, r, t = min(1.0, max(-1.0, a)), min(1.0, max(-1.0, e)), min(1.0, max(-1.0, r)), min(1.0, max(0.0, t))
         f = self.fdm
-        f["fcs/aileron-cmd-norm"] = min(1.0, max(-1.0, float(a)))
-        f["fcs/elevator-cmd-norm"] = min(1.0, max(-1.0, float(e)))
-        f["fcs/rudder-cmd-norm"] = min(1.0, max(-1.0, float(r)))
-        f["fcs/throttle-cmd-norm"] = min(1.0, max(0.0, float(t)))
+        f["fcs/aileron-cmd-norm"] = a
+        f["fcs/elevator-cmd-norm"] = e
+        f["fcs/rudder-cmd-norm"] = r
+        if self.n_eng == 0:
+            f["fcs/throttle-cmd-norm"] = t
+        for i in range(self.n_eng):
+            f[f"fcs/throttle-cmd-norm[{i}]"] = t
 
     def step(self):
         self.fdm.run()

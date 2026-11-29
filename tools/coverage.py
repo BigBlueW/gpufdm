@@ -7,7 +7,7 @@
 Static scan of the files exactly as JSBSim loads them (gpufdm.model.Aircraft: every file= include resolved), against
 what the port implements: XML function elements (xmlfn.SUPPORTED), FCS / system components (fcs.SUPPORTED),
 engine and thruster types (propulsion.ENGINES / THRUSTERS), aerodynamic axes, and the models the port does not
-have at all (ground reactions are never ported: gpufdm flies in the air only; buoyant / external forces).
+have at all (ground reactions are never ported: gpufdm flies in the air only; buoyant forces).
 Then it builds gpufdm's FDM for the aircraft and reports the first error, which catches what the scan does not
 look at (options inside a supported element). "ok" means it constructs, not that it matches JSBSim: that is
 tools/vs_jsbsim.py's job.
@@ -65,7 +65,7 @@ def scan(name):
         for ax in aero.findall("axis"):
             if ax.get("name") not in AXES_OK:
                 miss["aero-axis"].add(ax.get("name"))
-    for tag in ("buoyant_forces", "external_reactions"):
+    for tag in ("buoyant_forces",):
         el = r.find(tag)
         if el is not None and len(el):
             miss["model"].add(tag)

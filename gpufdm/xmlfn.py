@@ -26,7 +26,10 @@ class Table:
     """1D (row), 2D (row × column) or 3D (row × column × table) lookup, batched over the keys."""
 
     def __init__(self, el, device=None, prefix=None):
-        self.name = el.get("name")
+        # FGTable::bind: a named table (not internal) is a property whose value is the lookup (tied getter)
+        nm = el.get("name")
+        self.name = None if not nm or el.get("type") == "internal" else _table_prop(nm, prefix)
+        self.last = None
         self.vars = {}
         for iv in el.findall("independentVar"):
             self.vars[iv.get("lookup", "row")] = _hash(canon(iv.text), prefix)
@@ -93,6 +96,11 @@ class Table:
         return cf * (col2 - col1) + col1
 
     def __call__(self, get):
+        out = self._lookup(get)
+        self.last = out
+        return out
+
+    def _lookup(self, get):
         rk = get(self.vars["row"])
         if self.kind == 1:
             return self._eval1(self.x, self.y, rk)
@@ -138,6 +146,7 @@ def _modf_frac(x):
 _CMP = {"lt": torch.lt, "le": torch.le, "gt": torch.gt, "ge": torch.ge, "eq": torch.eq, "nq": torch.ne}
 
 
+_TABLES = []                                                  # tables created while compiling one Function
 _ALIAS = {"p": "property", "v": "value", "t": "table"}         # FGFunction accepts both spellings
 # every element compile_node handles (tools/coverage.py compares aircraft files against this)
 SUPPORTED = {"property", "value", "table", "pi", "product", "sum", "difference", "quotient", "pow", "atan2", "min",
@@ -175,6 +184,13 @@ def _interp1d(kids):
     return f
 
 
+def _table_prop(name, prefix):
+    from gpufdm.props import mk_property_name
+    if prefix is not None:
+        name = name.replace("#", str(prefix)) if "#" in name else f"{prefix}/{name}"
+    return canon(mk_property_name(name, False))
+
+
 def _hash(name, prefix):
     """'#' in a property name is replaced by the owner's number (engine, tank ...; FGFunction Prefix)."""
     if "#" in name:
@@ -201,7 +217,9 @@ def compile_node(el, device=None, prefix=None):
         v = float(el.text)
         return lambda get: torch.as_tensor(v, dtype=DTYPE)
     if tag == "table":
-        return Table(el, device, prefix)
+        t = Table(el, device, prefix)
+        _TABLES.append(t)
+        return t
     kids = [compile_node(k, device, prefix) for k in el if k.tag != "description"]
     if tag == "product":
         def f(get):
@@ -311,7 +329,15 @@ class Function:
         self.name = None if el.get("name") is None else _hash(el.get("name"), prefix)
         body = [k for k in el if k.tag != "description"]
         assert len(body) == 1, (self.name, [k.tag for k in body])
+        _TABLES.clear()
         self.node = compile_node(body[0], device, prefix)
+        self.tables = [t for t in _TABLES if t.name]          # named tables inside: properties of their own
+        _TABLES.clear()
+
+    def write_tables(self, P):
+        for t in self.tables:
+            if t.last is not None:
+                P[t.name] = t.last
 
     def __call__(self, get):
         return self.node(get)

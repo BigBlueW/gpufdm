@@ -21,6 +21,7 @@ from gpufdm.aerodynamics import Aerodynamics
 from gpufdm.external import ExternalReactions
 from gpufdm.fcs import FCS
 from gpufdm.model import load_aircraft
+from gpufdm.props import indexed
 from gpufdm.propulsion import Propulsion
 
 DT = 1.0 / 60.0
@@ -30,6 +31,14 @@ VI = [f"velocities/eci-{a}-fps" for a in "xyz"]
 UVWIDOT = [f"accelerations/{a}idot-ft_sec2" for a in "uvw"]
 PID_INPUT = {"fcs/roll-rate-pid": "fcs/roll-trim-error", "fcs/g-load-pid": "fcs/pitch-trim-error",
              "fcs/yaw-load-pid": "fcs/yaw-trim-error"}
+
+
+def write_cmd(P, cmd, n_engines):
+    """cmd [n, 4] → the FCS command properties; the throttle goes to every engine (golden/driver.py)."""
+    for i, n in enumerate(CMD[:3]):
+        P[n] = cmd[:, i]
+    for e in range(max(n_engines, 1)):
+        P[indexed(CMD[3], e)] = cmd[:, 3]
 
 
 def rebuild_quat(M):
@@ -68,6 +77,7 @@ class FDM:
         root = self.ac.root
         self.fcs = FCS(self.ac)
         self.prop = Propulsion(self.ac, device=device)
+        self.n_engines = len(self.ac.engines)
         self.mb = massbalance.MassBalance(massbalance.Config(root, self.prop.tanks))
         self.aero = Aerodynamics(root, device=device)
         self.ext = ExternalReactions(root, device=device)
@@ -117,8 +127,7 @@ class FDM:
     # ------------------------------------------------------------------ one frame
     def step(self, cmd):
         P = self.P
-        for i, n in enumerate(CMD):
-            P[n] = cmd[:, i]
+        write_cmd(P, cmd, self.n_engines)
         propagate.step(P, DT)
         inertial.step(P)
         atmosphere.step(P)
@@ -132,6 +141,8 @@ class FDM:
         accelerations.step(P)
         if "simulation/sim-time-sec" in P:                     # FGFDMExec::IncrTime
             P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + DT
+        if "simulation/frame" in P:
+            P["simulation/frame"] = P["simulation/frame"] + 1.0
         return P
 
 

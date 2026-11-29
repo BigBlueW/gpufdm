@@ -40,6 +40,50 @@ def _put_M(P, key, M):
             P[f"{key}[{i},{j}]"] = M[i][j]
 
 
+def _orbital(P, R0, V):
+    """FGPropagate::ComputeOrbitalParameters (inertial position R0 and velocity V, ft and ft/s)."""
+    GM = inertial.GM
+    H = JM.cross(R0, V)                                                    # R * v
+    h = JM.mag(H)
+    incl = torch.acos(H[2] / h) * radtodeg
+    z = torch.zeros_like(h)
+    o = torch.ones_like(h)
+    inclined = incl.abs() > 1e-8
+    N = JM.cross([z, z, o], H)                                             # Z * angularMomentum
+    raan = torch.where(inclined, torch.atan2(N[1], N[0]) * radtodeg, z)
+    nm = JM.mag(N)
+    inv_n = torch.where(nm != 0.0, 1.0 / torch.where(nm != 0.0, nm, o), o)
+    N = [torch.where(inclined, c * inv_n, d) for c, d in zip(N, (o, z, z))]
+    rm = JM.mag(R0)
+    inv_r = torch.where(rm != 0.0, 1.0 / torch.where(rm != 0.0, rm, o), o)
+    R = [c * inv_r for c in R0]
+    vr = JM.dot(R, V)
+    vxh = JM.cross(V, H)
+    e = [c * (1.0 / GM) - r for c, r in zip(vxh, R)]                      # v*L/GM - R  (/ = * 1/GM)
+    ecc = JM.mag(e)
+    eccentric = ecc > 1e-8
+    inv_e = 1.0 / torch.where(eccentric, ecc, o)
+    e = [torch.where(eccentric, c * inv_e, d) for c, d in zip(e, (o, z, z))]
+    argp = torch.acos(JM.dot(N, e)) * radtodeg
+    argp = torch.where(e[2] < 0, 360. - argp, argp)
+    argp = torch.where(eccentric & inclined, argp, z)
+    ta = torch.acos(torch.clamp(JM.dot(e, R), -1.0, 1.0)) * radtodeg
+    ta = torch.where(vr < 0.0, 360. - ta, ta)
+    apo = h * h / (GM * (1 - ecc))
+    peri = h * h / (GM * (1 + ecc))
+    semimajor = 0.5 * (apo + peri)
+    period = torch.where(ecc < 1.0, 2. * math.pi * torch.pow(semimajor, 1.5) / math.sqrt(GM), z)
+    P["orbital/specific-angular-momentum-ft2_sec"] = h
+    P["orbital/inclination-deg"] = incl
+    P["orbital/right-ascension-deg"] = raan
+    P["orbital/argument-of-perigee-deg"] = argp
+    P["orbital/eccentricity"] = ecc
+    P["orbital/true-anomaly-deg"] = ta
+    P["orbital/apoapsis-radius-ft"] = apo
+    P["orbital/periapsis-radius-ft"] = peri
+    P["orbital/period-sec"] = period
+
+
 def step(P, dt=DT, integrate=True):
     """integrate=False: FGFDMExec::IntegrationSuspended() (dt = 0, as in RunIC) — Integrate() is skipped entirely
     (no state change, no Normalize(), no history push); everything after it (frames, uvw, pqr, qdot, ...) still runs."""
@@ -130,6 +174,22 @@ def step(P, dt=DT, integrate=True):
     P["position/h-sl-ft"] = L["radius"] - JM.sea_level_radius(L["lat"], E)
     P["position/h-sl-meters"] = P["position/h-sl-ft"] * 0.3048
     P["position/h-agl-ft"] = inertial.altitude_agl(L)
+    # tied getters that compute from the state on read
+    P["velocities/eci-velocity-mag-fps"] = JM.mag(vi)                         # GetInertialVelocityMagnitude
+    P["velocities/ned-velocity-mag-fps"] = JM.mag(uvw)                        # GetNEDVelocityMagnitude (|vUVW|)
+    P["position/geod-alt-km"] = L["geod_alt"] * 0.0003048
+    P["position/h-agl-km"] = P["position/h-agl-ft"] * 0.0003048
+    P["inertial/sea-level-radius_ft"] = JM.sea_level_radius(L["lat"], E)      # FGInertial in.Position
+    # GetTerrainElevation / GetLocalTerrainRadius: FGDefaultGroundCallback's contact point
+    # (SetPositionGeodetic(lon, geodetic lat, terrain elevation)) read back through FGLocation
+    slat, clat = torch.sin(L["geod_lat"]), torch.cos(L["geod_lat"])
+    RN = JM.rdiv(E.a, torch.sqrt(1.0 - E.e2 * slat * slat))
+    h = inertial.TERRAIN_ELEVATION
+    contact = [(RN + h) * clat * torch.cos(L["lon"]), (RN + h) * clat * torch.sin(L["lon"]), ((1 - E.e2) * RN + h) * slat]
+    C = JM.location(contact, E)
+    P["position/terrain-elevation-asl-ft"] = C["geod_alt"]
+    P["metrics/terrain-radius"] = C["radius"]
+    _orbital(P, ri, vi)
     _put_M(P, "Tl2b", Tl2b)
     _put_M(P, "_prop/Ti2b", Ti2b)
     _put_M(P, "_prop/Tec2b", Tec2b)

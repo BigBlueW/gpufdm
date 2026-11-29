@@ -47,6 +47,16 @@ GEAR_UP = ("gear/gear-cmd-norm", "gear/gear-pos-norm",
            "gear/unit/pos-norm", "gear/unit[1]/pos-norm", "gear/unit[2]/pos-norm")
 IN2FT = 1.0 / 12.0
 
+
+def gear_up_keys(P):
+    """golden/driver.py gear_up_props as P keys: gear-cmd/pos-norm and every gear/unit[i]/pos-norm."""
+    out = [k for k in ("gear/gear-cmd-norm", "gear/gear-pos-norm") if k in P]
+    i = 0
+    while indexed("gear/unit", i) + "/pos-norm" in P:
+        out.append(indexed("gear/unit", i) + "/pos-norm")
+        i += 1
+    return out
+
 _TEMPLATE = {}
 
 
@@ -107,7 +117,11 @@ def loaded_template(aircraft="f16"):
         from gpufdm.props import canon
         seen = set(names)
         for n in sorted(referenced_properties(load_aircraft(aircraft))):
-            if n not in seen and pm.hasNode(n):
+            try:
+                ok = n not in seen and pm.hasNode(n)
+            except RuntimeError:                        # a token that is not a legal property name
+                ok = False
+            if ok:
                 names.append(n)
                 seen.add(n)
         _TEMPLATE[key] = {canon(n): f[n] for n in names
@@ -205,7 +219,7 @@ class FDM(F.FDM):
             P[f"_prop/vel_h2[{i}]"] = P[F.VI[i]].clone()
             P[f"_prop/acc_h1[{i}]"] = uvwidot_pass1[i]
         if gear_up:                                             # 2b. landing gear retracted
-            for k in GEAR_UP:
+            for k in (GEAR_UP if self.aircraft == "f16" else gear_up_keys(P)):
                 P[k] = torch.zeros_like(like)
 
         # 3. starter + run(): propulsion/starter_cmd = 1 reaches every engine (active_engine is still -1)
@@ -213,14 +227,16 @@ class FDM(F.FDM):
         if self._refuel is not None:                            # the driver sets propulsion/refuel before this run()
             self.prop.refuel = self._refuel.clone()
         P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + F.DT
+        if "simulation/frame" in P:                                 # IncrTime: Frame++ (not while suspended)
+            P["simulation/frame"] = P["simulation/frame"] + 1.0
         self._run(P, F.DT, integrate=True)
 
         # 4. propulsion/active_engine = 1 (no effect on the dynamics), propulsion/set-running = -1
         self.prop.init_running(P, F.DT)
 
         # 5. commands
-        for n, v in zip(F.CMD, RESET_CMD):
-            P[n] = torch.full_like(like, v)
+        F.write_cmd(P, torch.tensor([RESET_CMD], dtype=torch.float64, device=like.device).repeat(like.shape[0], 1),
+                    self.n_engines)
         # properties no model here ever writes keep their post-load value (ic/*, the stability/wind-axis aero
         # extras, distances from start, hook, ...): still in P for anything that reads them, listed as unmodeled
         self.unmodeled = set(P) - P.written

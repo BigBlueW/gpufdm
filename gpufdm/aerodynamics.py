@@ -127,6 +127,7 @@ class Aerodynamics:
             v = f(get)
             if f.name:
                 cache[f.name] = torch.as_tensor(v, dtype=torch.float64).expand_as(vt)
+            f.write_tables(cache)
 
         twovel = 2.0 * vt
         safe = torch.where(twovel != 0, twovel, torch.ones_like(twovel))
@@ -153,6 +154,7 @@ class Aerodynamics:
                 v = torch.as_tensor(f(get), dtype=torch.float64).expand_as(vt)
                 if f.name:
                     cache[f.name] = v
+                f.write_tables(cache)
                 tot = tot + v
             return tot
 
