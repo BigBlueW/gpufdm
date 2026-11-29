@@ -556,6 +556,14 @@ class Propulsion:
         """FGPropulsion::SetStarter / SetCutoff: every engine while active_engine is -1, else that one."""
         return self.engines if self.active < 0 else [self.engines[self.active]]
 
+    def _tank_consts(self, device):
+        key = str(device)
+        cache = self.__dict__.setdefault("_tank_c", {})
+        if key not in cache:
+            cache[key] = tuple(torch.tensor([getattr(t, a) for t in self.tanks], dtype=torch.float64, device=device)
+                               for a in ("capacity", "standpipe", "unusable"))
+        return cache[key]
+
     def set_property(self, P, name, v, rows):
         """The side effects of writing a propulsion property (tied setters). v: [n] float64; rows: [n] bool.
         Returns True when the name was handled here (P is written by the caller in any case)."""
@@ -698,6 +706,7 @@ class Propulsion:
             return
         # tank Calculate (external flow; temperature has no property) then the total, before DoRefuel
         c = self.contents
+        cap, std, un_all = self._tank_consts(c.device)       # built in the eager warm-up: a host→device copy cannot be captured
         drained_last = torch.zeros_like(c, dtype=torch.bool)
         for t in self.tanks:
             k = tank_prop(t.i, "external-flow-rate-pps")
@@ -719,7 +728,6 @@ class Propulsion:
             total = total + c[:, t.i]
         P["propulsion/total-fuel-lbs"] = total
         if refuel and self.refuel is not None:
-            cap = torch.tensor([t.capacity for t in self.tanks], dtype=torch.float64, device=c.device)
             pct = c / cap * 100.0                       # PctFull as FGTank::Fill (tank Calculate) leaves it
             notfull = pct < 99.99
             fill = (self.refuel_rate / 60.0 * dt) / torch.clamp(notfull.sum(1), min=1).to(torch.float64)
@@ -731,8 +739,7 @@ class Propulsion:
             self.contents = c
         if self.dump is not None and self.dump_rate:
             # DumpFuel: dump_rate / 60 · dt split over the tanks above their standpipe, Transfer(i, -1) = Drain
-            std = torch.tensor([t.standpipe for t in self.tanks], dtype=torch.float64, device=c.device)
-            un = torch.tensor([t.unusable for t in self.tanks], dtype=torch.float64, device=c.device)
+            un = un_all
             above = c > std
             n = above.sum(1)
             per = (self.dump_rate / 60.0 * dt / torch.clamp(n, min=1).to(torch.float64))[:, None]
