@@ -37,6 +37,9 @@ def _tie_surface(P, name, v):
         P[f"fcs/{s}-pos-rad"] = rad
     if s != "flap":
         P[f"fcs/mag-{s}-pos-rad"] = torch.abs(rad)
+# component elements Component handles (tools/coverage.py compares aircraft files against this)
+SUPPORTED = {"pure_gain", "scheduled_gain", "aerosurface_scale", "summer", "switch", "kinematic", "pid", "fcs_function"}
+
 _OPS = {"==": torch.eq, "eq": torch.eq, "EQ": torch.eq, "!=": torch.ne, "ne": torch.ne, "NE": torch.ne,
         ">": torch.gt, "gt": torch.gt, "GT": torch.gt, ">=": torch.ge, "ge": torch.ge, "GE": torch.ge,
         "<": torch.lt, "lt": torch.lt, "LT": torch.lt, "<=": torch.le, "le": torch.le, "LE": torch.le}

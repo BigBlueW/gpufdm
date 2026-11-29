@@ -107,19 +107,70 @@ class Table:
         return torch.where(tk <= self.breaks[0], vals[0], torch.where(tk >= self.breaks[-1], vals[-1], out))
 
 
+_HUGE = float("inf")                                          # HUGE_VAL
+
+
+def _guard(cond, f, x, fallback):
+    return torch.where(cond, f(torch.where(cond, x, torch.ones_like(x))), torch.full_like(x, fallback))
+
+
+_INVLOG2 = 1.0 / math.log10(2.0)
+# FGFunction.cpp (1.3.1): the exact expression each operation evaluates, including its guards
 _UNARY = {
     "sin": torch.sin, "cos": torch.cos, "tan": torch.tan, "asin": torch.asin, "acos": torch.acos,
-    "atan": torch.atan, "abs": torch.abs, "exp": torch.exp, "ln": torch.log, "log2": torch.log2,
-    "log10": torch.log10, "sqrt": torch.sqrt, "floor": torch.floor, "ceil": torch.ceil, "sign": torch.sign,
-    "toradians": lambda x: x * (math.pi / 180.0), "todegrees": lambda x: x * (180.0 / math.pi),
-    "integer": torch.trunc,
+    "atan": torch.atan, "abs": torch.abs, "exp": torch.exp, "floor": torch.floor, "ceil": torch.ceil,
+    "ln": lambda x: _guard(x > 0.0, torch.log, x, -_HUGE),
+    "log10": lambda x: _guard(x > 0.0, torch.log10, x, -_HUGE),
+    "log2": lambda x: _guard(x > 0.0, lambda y: torch.log10(y) * _INVLOG2, x, -_HUGE),
+    "sqrt": lambda x: _guard(x >= 0.0, torch.sqrt, x, -_HUGE),
+    "sign": lambda x: torch.where(x < 0.0, -1.0, 1.0).to(DTYPE),              # 0 counts as positive
+    "toradians": lambda x: x * math.pi / 180.0, "todegrees": lambda x: x * 180.0 / math.pi,
+    "integer": torch.trunc, "fraction": lambda x: x - torch.trunc(x),          # modf
 }
 _CMP = {"lt": torch.lt, "le": torch.le, "gt": torch.gt, "ge": torch.ge, "eq": torch.eq, "nq": torch.ne}
 
 
+_ALIAS = {"p": "property", "v": "value", "t": "table"}         # FGFunction accepts both spellings
+# every element compile_node handles (tools/coverage.py compares aircraft files against this)
+SUPPORTED = {"property", "value", "table", "pi", "product", "sum", "difference", "quotient", "pow", "atan2", "min",
+             "max", "avg", "and", "or", "not", "ifthen", "switch", "mod", "fmod", "roundmultiple",
+             "interpolate1d"} | set(_ALIAS) | set(_UNARY) | set(_CMP)
+
+
+def _t(x):
+    return torch.as_tensor(x, dtype=DTYPE)
+
+
+def _round(x):
+    """C round(): halves away from zero (torch.round rounds half to even)."""
+    r = torch.trunc(x)
+    return r + torch.where((x - r).abs() >= 0.5, torch.where(x < 0.0, -1.0, 1.0).to(DTYPE), torch.zeros_like(x))
+
+
+def _interp1d(kids):
+    """<interpolate1d> x, x0, y0, x1, y1, ...: clamped piecewise linear, ymin + (x-xmin)*(ymax-ymin)/(xmax-xmin)."""
+    def f(get):
+        x = _t(kids[0](get))
+        xs = [_t(k(get)) for k in kids[1::2]]
+        ys = [_t(k(get)) for k in kids[2::2]]
+        out = torch.zeros_like(x / 1.0)
+        done = torch.zeros_like(out, dtype=torch.bool)
+        for j in range(len(xs) - 1):
+            x0, y0, x1, y1 = xs[j], ys[j], xs[j + 1], ys[j + 1]
+            seg = ~done & (x < x1)
+            out = torch.where(seg, y0 + (x - x0) * (y1 - y0) / (x1 - x0), out)
+            done = done | seg
+        out = torch.where(x <= xs[0], ys[0].expand_as(out), out)
+        out = torch.where(~done & (x >= xs[-1]), ys[-1].expand_as(out), out)
+        return torch.where(x == xs[-1], ys[-1].expand_as(out), out)
+    return f
+
+
 def compile_node(el, device=None):
     """One element of a function body → callable(get)."""
-    tag = el.tag
+    tag = _ALIAS.get(el.tag, el.tag)
+    if tag == "pi":
+        return lambda get: torch.as_tensor(math.pi, dtype=DTYPE)
     if tag == "property":
         name = el.text.strip()
         if name.startswith("-"):
@@ -155,7 +206,21 @@ def compile_node(el, device=None):
             return out
         return f
     if tag == "quotient":
-        return lambda get: kids[0](get) / kids[1](get)
+        def f(get):
+            a, b = _t(kids[0](get)), _t(kids[1](get))
+            return torch.where(b != 0.0, a / torch.where(b != 0.0, b, torch.ones_like(b)), torch.full_like(a / 1.0, _HUGE))
+        return f
+    if tag == "fmod":
+        def f(get):
+            a, b = _t(kids[0](get)), _t(kids[1](get))
+            return torch.where(b != 0.0, torch.fmod(a, torch.where(b != 0.0, b, torch.ones_like(b))), torch.full_like(a / 1.0, _HUGE))
+        return f
+    if tag == "roundmultiple":
+        if len(kids) == 1:
+            return lambda get: _round(_t(kids[0](get)))
+        return lambda get: _round(_t(kids[0](get)) / _t(kids[1](get))) * _t(kids[1](get))
+    if tag == "interpolate1d":
+        return _interp1d(kids)
     if tag == "pow":
         return lambda get: torch.pow(kids[0](get), kids[1](get))
     if tag == "atan2":
@@ -210,15 +275,13 @@ def compile_node(el, device=None):
         def f(get):
             i = kids[0](get)
             opts = torch.stack([torch.as_tensor(k(get), dtype=DTYPE).expand_as(i) for k in kids[1:]])
-            ii = i.to(torch.long)
+            ii = (i + 0.5).to(torch.long)          # size_t(temp + 0.5)
             valid = (ii >= 0) & (ii < len(kids) - 1)
             pick = opts.gather(0, ii.clamp(0, len(kids) - 2).unsqueeze(0)).squeeze(0)
             return torch.where(valid, pick, torch.zeros_like(pick))
         return f
-    if tag == "fraction":
-        return lambda get: torch.frac(kids[0](get))
-    if tag == "mod":
-        return lambda get: torch.fmod(kids[0](get), kids[1](get))
+    if tag == "mod":       # static_cast<int>(a) % static_cast<int>(b)
+        return lambda get: torch.fmod(torch.trunc(_t(kids[0](get))), torch.trunc(_t(kids[1](get))))
     raise NotImplementedError(f"JSBSim function element <{tag}> is not supported yet")
 
 
