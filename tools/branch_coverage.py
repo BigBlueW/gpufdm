@@ -28,12 +28,16 @@ def main():
                 where.setdefault(k, []).append(os.path.basename(fn).rsplit(".", 1)[0])
     names = sorted(probe.declared() | set(seen))
     taken = [n for n in names if True in seen.get(n, set())]
-    never = [n for n in names if True not in seen.get(n, set())]
-    lines = [f"{len(taken)} / {len(names)} branches taken in at least one run identical to JSBSim", ""]
+    never = [n for n in names if True not in seen.get(n, set()) and n not in probe.UNREACHABLE]
+    unreach = [n for n in names if True not in seen.get(n, set()) and n in probe.UNREACHABLE]
+    lines = [f"{len(taken)} / {len(names)} branches taken in at least one run identical to JSBSim; "
+             f"{len(unreach)} unreachable (reason below); {len(never)} not verified", ""]
     for n in taken:
         w = where.get(n, [])
         lines.append(f"  ok     {n:38s} {len(w):3d} runs, e.g. {', '.join(w[:3])}")
     lines.append("")
+    for n in unreach:
+        lines.append(f"  UNREACHABLE  {n}: {probe.UNREACHABLE[n]}")
     for n in never:
         lines.append(f"  NEVER  {n}")
     print("\n".join(lines))

@@ -153,28 +153,29 @@ class FDM(F.FDM):
         self.prop.refuel[rows] = True
 
     # ------------------------------------------------------------------ reset
-    def reset(self, ic, mask=None, refuel=None, gear_up=False, overrides=None):
+    def reset(self, ic, mask=None, refuel=None, gear_up=False, overrides=None, starter_frame=True):
         """ic [n, 5]. overrides: {property: value} written right after load (golden/driver.py Aircraft.reset). mask [n] bool (optional, after a first full reset): only those rows are re-initialised.
         refuel [n] bool (optional): propulsion/refuel = 1 for those aircraft (golden/driver.py Aircraft.reset(refuel=True):
         set before the starter frame, so refuelling starts in it), kept in Propulsion.refuel afterwards.
-        gear_up: landing gear retracted right after RunIC, for every reset row (golden/driver.py gear_up=True)."""
+        gear_up: landing gear retracted right after RunIC, for every reset row (golden/driver.py gear_up=True).
+        starter_frame=False: no starter command and no frame before set-running (golden/driver.py starter_frame=False)."""
         self._overrides = dict(overrides or {})
         if mask is not None:
-            return self._reset_rows(ic, mask, refuel, gear_up)
-        return self._reset_all(ic, refuel, gear_up)
+            return self._reset_rows(ic, mask, refuel, gear_up, starter_frame)
+        return self._reset_all(ic, refuel, gear_up, starter_frame)
 
     def _state_refs(self):
         """(object, attribute) of the per-aircraft state kept outside P (PID history, engine internals)."""
         return F.GraphedFDM._module_state(self)
 
-    def _reset_rows(self, ic, mask, refuel=None, gear_up=False):
+    def _reset_rows(self, ic, mask, refuel=None, gear_up=False, starter_frame=True):
         mask = mask.to(self.device)
         idx = torch.nonzero(mask).flatten()                      # the one host sync of a masked reset
         if getattr(self, "_scratch", None) is None:
             self._scratch = FDM(self.device, aircraft=self.aircraft)
         sc = self._scratch
         sc._reset_all(ic.to(self.device).index_select(0, idx),
-                      None if refuel is None else refuel.to(self.device).index_select(0, idx), gear_up)
+                      None if refuel is None else refuel.to(self.device).index_select(0, idx), gear_up, starter_frame)
         return self.copy_rows(idx, sc)
 
     def copy_rows(self, idx, src, src_idx=None):
@@ -199,7 +200,7 @@ class FDM(F.FDM):
                 setattr(o, a, v.index_copy(0, idx, x))
         return self.P
 
-    def _reset_all(self, ic, refuel=None, gear_up=False):
+    def _reset_all(self, ic, refuel=None, gear_up=False, starter_frame=True):
         ic = ic.to(device=self.device, dtype=torch.float64)
         like = ic[:, 0]
         self._refuel = None if refuel is None else refuel.to(self.device, torch.bool)
@@ -234,13 +235,17 @@ class FDM(F.FDM):
                 P[k] = torch.zeros_like(like)
 
         # 3. starter + run(): propulsion/starter_cmd = 1 reaches every engine (active_engine is still -1)
-        self.prop.set_starter(True)
+        if starter_frame:
+            self.prop.set_starter(True)
         if self._refuel is not None:                            # the driver sets propulsion/refuel before this run()
             self.prop.refuel = self._refuel.clone()
-        P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + F.DT
-        if "simulation/frame" in P:                                 # IncrTime: Frame++ (not while suspended)
-            P["simulation/frame"] = P["simulation/frame"] + 1.0
-        self._run(P, F.DT, integrate=True)
+        if starter_frame:
+            P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + F.DT
+            if "simulation/frame" in P:                                 # IncrTime: Frame++ (not while suspended)
+                P["simulation/frame"] = P["simulation/frame"] + 1.0
+            self._run(P, F.DT, integrate=True)
+        elif "simulation/frame" in P:                               # (still written by every step)
+            P["simulation/frame"] = P["simulation/frame"] + 0.0
 
         # 4. propulsion/active_engine = 1 (later starter/cutoff writes reach only engine 1 of a multi-engine
         #    aircraft), propulsion/set-running = -1

@@ -87,9 +87,11 @@ class Aircraft:
         self.aircraft = aircraft
         self.fdm = None
 
-    def reset(self, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts, refuel=False, gear_up=False, overrides=None):
+    def reset(self, lat_deg, lon_deg, alt_ft, psi_deg, vc_kts, refuel=False, gear_up=False, overrides=None,
+              starter_frame=True):
         """refuel: propulsion/refuel = 1 from the starter frame on (unlimited fuel); default off (fuel burns).
-        gear_up: landing gear retracted right after run_ic(); default off (the gear stays down, as loaded)."""
+        gear_up: landing gear retracted right after run_ic(); default off (the gear stays down, as loaded).
+        starter_frame=False: no starter command and no run() before set-running (the engines are still in tpTrim)."""
         self.fdm = f = new_fdm(self.dt, self.aircraft)
         self.n_eng = n_engines(f)
         pm = f.get_property_manager()
@@ -100,11 +102,14 @@ class Aircraft:
         if gear_up:
             for p in (GEAR_UP_PROPS if self.aircraft == "f16" else gear_up_props(f)):
                 f[p] = 0.0
-        if pm.hasNode("propulsion/starter_cmd"):          # tied only when there are turbine or piston engines
-            f["propulsion/starter_cmd"] = 1
-        if refuel:
+        if starter_frame:
+            if pm.hasNode("propulsion/starter_cmd"):          # tied only when there are turbine or piston engines
+                f["propulsion/starter_cmd"] = 1
+            if refuel:
+                f["propulsion/refuel"] = 1
+            f.run()
+        elif refuel:
             f["propulsion/refuel"] = 1
-        f.run()
         f["propulsion/active_engine"] = True
         f["propulsion/set-running"] = -1
         self.command(INIT_CMD, clamp=False)

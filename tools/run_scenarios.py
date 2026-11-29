@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 
 
 def result(log):
@@ -60,6 +61,12 @@ def main():
         if r == "identical":
             ok.append(os.path.join(out, t + ".json"))
         lines.append(f"{t:20s} {r[:110]}  [{head}]" + (f"  {contact}" if contact else ""))
+    fcs = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "test_fcs_components_jsbsim.py"),
+                          "--probe", os.path.join(out, "fcs_components.json")], capture_output=True, text=True)
+    lines.append(f"{'fcs_components':20s} " + ("identical" if "ALL PASSED" in fcs.stdout else "FAILED") +
+                 "  [tests/test_fcs_components_jsbsim.py: every FCS component type vs JSBSim]")
+    if "ALL PASSED" in fcs.stdout:
+        ok.append(os.path.join(out, "fcs_components.json"))
     open(os.path.join(out, "summary.txt"), "w").write("\n".join(lines) + "\n")
     print("\n".join(lines))
     cov = subprocess.run([sys.executable, os.path.join(HERE, "branch_coverage.py")] + ok, capture_output=True, text=True)

@@ -51,3 +51,10 @@ highaoa_Concorde Concorde --vc 150:200 --n 3 --frames 1200 --elevator-bias -0.7 
 highaoa_f22 f22 --vc 150:250 --n 3 --frames 1200 --elevator-bias -0.8 --amp 0.3
 slow_ball ball --vc 0:0.5 --n 3 --frames 300
 ext_ball ball --vc 50:200 --n 3 --frames 900 --event 60:fcs/parachute_reef_pos_norm=1 --event 30:propulsion/rocket_thrust=5000
+# --- the rest of the engine phase machine and tanks (branches the scenarios above never take)
+start_abort_f15 f15 --n 3 --frames 1500 --vc 40:60 --alt 20000:25000 --throttle-set 0.3 --event 30:propulsion/cutoff_cmd=1 --event 60:propulsion/starter_cmd=1 --event 400:propulsion/cutoff_cmd=0 --event 420:propulsion/starter_cmd=0
+start_no_n2_f15 f15 --n 3 --frames 1500 --vc 40:60 --alt 20000:25000 --throttle-set 0.3 --event 30:propulsion/cutoff_cmd=1 --event 60:propulsion/starter_cmd=1 --event 200:propulsion/starter_cmd=0 --event 300:propulsion/starter_cmd=1 --event 400:propulsion/cutoff_cmd=0 --event 405:propulsion/engine/n2=10 --event 405:propulsion/engine[1]/n2=10
+trim_to_run_f15 f15 --n 3 --frames 300 --no-starter-frame
+refuel_capped_f16 f16 --n 3 --frames 600 --gear-up --refuel --set propulsion/tank/contents-lbs=3485.62 --set propulsion/tank[1]/contents-lbs=3485.62 --set propulsion/tank[2]/contents-lbs=2990.65 --set propulsion/tank[3]/contents-lbs=2990.65
+extflow_f15 f15 --n 3 --frames 900 --throttle-set 0.5 --set propulsion/tank/contents-lbs=800 --set propulsion/tank[1]/contents-lbs=800 --event 30:propulsion/tank/external-flow-rate-pps=-2 --event 30:propulsion/tank[1]/external-flow-rate-pps=-300 --event 400:propulsion/tank/external-flow-rate-pps=3 --event 400:propulsion/tank[1]/external-flow-rate-pps=1
+vt0_f15 f15 --n 3 --frames 300 --vc 0:0

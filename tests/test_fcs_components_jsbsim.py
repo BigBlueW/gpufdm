@@ -67,7 +67,7 @@ COMPONENTS = """
   <actuator name="test/act2"><input>test/b</input><rate_limit sense="incr">test/k</rate_limit><rate_limit sense="decr">1.5</rate_limit></actuator>
   <actuator name="test/act3"><input>test/a</input><lag>test/k</lag></actuator>
   <sensor name="test/sensor"><input>test/a</input><lag>5</lag><drift_rate>0.01</drift_rate><gain>1.1</gain><bias>-0.02</bias>
-    <delay type="frames">2</delay><quantization><bits>6</bits><min>-2</min><max>2</max></quantization>
+    <delay type="frames">2</delay><quantization><bits>6</bits><min>-0.9</min><max>0.9</max></quantization>
     <clipto><min>-1.5</min><max>1.5</max></clipto></sensor>
   <sensor name="test/sensor-plain"><input>test/b</input></sensor>
   <angle name="test/angle" unit="DEG"><source_angle unit="DEG">test/ang</source_angle><target_angle>test/d</target_angle></angle>
@@ -211,7 +211,11 @@ def main():
     ap.add_argument("--frames", type=int, default=600)
     ap.add_argument("--rows", type=int, default=8)
     ap.add_argument("--no-glibc", action="store_true")
+    ap.add_argument("--probe", default=None, help="write the branch outcomes seen (tools/branch_coverage.py) here")
     a = ap.parse_args()
+    if a.probe:
+        from gpufdm import probe
+        probe.ON = True
     if not a.no_glibc:
         import libm_glibc
         libm_glibc.patch_torch()
@@ -220,6 +224,10 @@ def main():
     print(f"{what}, {a.rows} rows, {a.frames} frames: {'identical' if bad is None else bad}")
     if missing:
         print(f"  (SUPPORTED types not exercised: {missing})")
+    if a.probe:
+        import json
+        json.dump({k: sorted(v) for k, v in probe.SEEN.items()}, open(a.probe, "w"))
+        probe.ON = False
     neg, _, _ = run(a, 1.0 / 60.0)
     print(f"negative control (component dt 1/60 instead of the load-time 1/120): "
           f"{'NOT caught' if neg is None else 'caught: ' + neg}")

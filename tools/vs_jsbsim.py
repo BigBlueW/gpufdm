@@ -55,6 +55,8 @@ def main():
     ap.add_argument("--throttle-set", default=None, help="comma-separated throttle values to draw from")
     ap.add_argument("--elevator-bias", type=float, default=0.0, help="added to the random elevator command")
     ap.add_argument("--refuel", action="store_true")
+    ap.add_argument("--no-starter-frame", action="store_true",
+                    help="reset without the starter frame: set-running while the engines are still in tpTrim")
     ap.add_argument("--probe", default=None, help="write the branch outcomes seen to this json file")
     a = ap.parse_args()
     overrides = {kv.split("=")[0]: float(kv.split("=")[1]) for kv in a.set}
@@ -84,10 +86,11 @@ def main():
     cpu = []
     for ic in ics:
         ac = D.Aircraft(aircraft=a.aircraft)
-        ac.reset(*ic, gear_up=a.gear_up, refuel=a.refuel, overrides=overrides)
+        ac.reset(*ic, gear_up=a.gear_up, refuel=a.refuel, overrides=overrides, starter_frame=not a.no_starter_frame)
         cpu.append(ac)
     sim = FDM("cpu", aircraft=a.aircraft)
     sim.reset(torch.tensor(ics, dtype=torch.float64), gear_up=a.gear_up, overrides=overrides,
+              starter_frame=not a.no_starter_frame,
               refuel=torch.full((a.n,), a.refuel) if a.refuel else None)
     catalog = {ln.split(" ")[0] for ln in cpu[0].fdm.query_property_catalog("").splitlines() if ln.strip()}
     from gpufdm.props import canon
@@ -161,7 +164,7 @@ def main():
         import json
         from gpufdm import probe
         json.dump({k: sorted(v) for k, v in probe.SEEN.items()}, open(a.probe, "w"))
-    unmod = sorted(changed)
+    unmod = sorted(changed - {canon(n) for evs in events.values() for n, _ in evs})    # event-written: ours by definition
     print(f"  not modelled but changing in JSBSim: {len(unmod)}" + (f": {unmod}" if unmod else ""))
     sys.exit(0 if (bad is None and not unmod) else 1)
 

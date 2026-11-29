@@ -402,6 +402,8 @@ class Turbine:
         probe.hit("turbine.start_abort", (phase == START) & abort)
         probe.hit("turbine.start_no_n2", (phase == START) & ~can)
         probe.hit("turbine.spinup_to_off", (phase == SPINUP) & ~starter)
+        # unreachable (kept for fidelity): FGTurbine.cpp Run() 268-269 only run for phase == tpRun, and lines 150/152 of
+        # Calculate() already turned Cutoff and Starved into tpOff (see probe.UNREACHABLE)
         probe.hit("turbine.run_to_off", (phase == RUN) & (cutoff | self.starved))
 
         # ---- tpStall
@@ -581,6 +583,12 @@ class Propulsion:
                     return True
                 if name == e.p["injection_cmd"]:
                     e.injection = torch.where(rows, on, e.injection)
+                    return True
+                if name == e.p["n1"]:                                # tied to the member N1 / N2 itself
+                    e.n1 = torch.where(rows, v, e.n1)
+                    return True
+                if name == e.p["n2"]:
+                    e.n2 = torch.where(rows, v, e.n2)
                     return True
             for t in self.tanks:
                 if name == tank_prop(t.i, "contents-lbs"):          # FGTank::SetContents (capped)

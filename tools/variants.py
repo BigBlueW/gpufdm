@@ -4,7 +4,7 @@
 
 Each variant is the F-15 (aircraft/f15) copied into a temporary aircraft directory and edited (XML, as a user
 would): turbine options (water injection with its timer, disable-windmill, N1/N2 spool functions, tsfc/atsfc
-functions, bleed, augmethod 0 and 1), other aerodynamic axis systems and frames (AXIAL/SIDE/NORMAL, X/Y/Z in the
+functions, bleed, augmethod 0 and 1), other aerodynamic axis systems and frames (AXIAL/SIDE/NORMAL, X/Y/Z in the default BODY frame, X/Y/Z in the
 STABILITY frame with WIND-frame moments, STABILITY moments), apply_at_cg functions, aero_ref_pt_shift_x,
 alphalimits and hysteresis_limits, point-mass shapes, tank radius and drain location, KG / M units, fuel dump.
 JSBSIM_AIRCRAFT_PATH points both JSBSim (golden/driver.py) and gpufdm at the directory. Every variant writes
@@ -107,6 +107,7 @@ def variants():
                 ax.set("frame", frames[n])
 
     V["aero_axial"] = (lambda r, d: axes(r, {"DRAG": "AXIAL", "LIFT": "NORMAL"}), [])
+    V["aero_body"] = (lambda r, d: axes(r, {"DRAG": "X", "SIDE": "Y", "LIFT": "Z"}), ["--frames", "300"])
     V["aero_stability"] = (lambda r, d: axes(r, {"DRAG": "X", "SIDE": "Y", "LIFT": "Z"},
                                                {"DRAG": "STABILITY", "SIDE": "STABILITY", "LIFT": "STABILITY",
                                                 "ROLL": "WIND", "PITCH": "WIND", "YAW": "WIND"}), [])
