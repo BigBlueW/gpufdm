@@ -235,7 +235,11 @@ def main():
     ap.add_argument("--glibc", action="store_true",
                     help="CPU with torch transcendentals routed through glibc (tests/libm_glibc.py): exact arithmetic check")
     ap.add_argument("--exact", action="store_true", help="compare bit for bit (zero tolerance) instead of the table")
+    ap.add_argument("--data", default=None, help="golden directory (default golden/data), e.g. runs recorded with JSBSIM_AIRCRAFT_PATH")
     a = ap.parse_args()
+    if a.data:
+        global DATA
+        DATA = a.data
     if a.glibc:
         sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tests"))
         import libm_glibc

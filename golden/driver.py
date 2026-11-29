@@ -16,6 +16,8 @@ reproduces exactly this sequence:
 After reset the state is frame 0; each step writes the four commands (clamped to [-1, 1], throttle [0, 1]) and
 calls run() once. A new FGFDMExec per reset: JSBSim's reset_to_initial_conditions keeps engine, filter and IC state.
 """
+import os
+
 import jsbsim
 
 DT = 1.0 / 60.0
@@ -41,6 +43,8 @@ def new_fdm(dt=DT):
     jsbsim.FGJSBBase().debug_lvl = 0
     f = jsbsim.FGFDMExec(None)
     f.set_debug_level(0)
+    if os.environ.get("JSBSIM_AIRCRAFT_PATH"):   # another f16.xml (gpufdm/model.py reads the same variable)
+        f.set_aircraft_path(os.environ["JSBSIM_AIRCRAFT_PATH"])
     f.load_model("f16")
     f.set_dt(dt)
     return f
