@@ -27,8 +27,8 @@ from gpufdm.model import f16_root  # noqa: E402
 PROPAGATE = ("attitude/", "velocities/u-fps", "velocities/v-fps", "velocities/w-fps", "position/")
 
 
-def load_sequences(T):
-    seqs, names = [], None
+def load_sequences(T, with_files=False):
+    seqs, names, files = [], None, []
     for p in runs():
         z = np.load(p, allow_pickle=False)
         for a in ("ac0", "ac1"):
@@ -39,8 +39,10 @@ def load_sequences(T):
             for n, v in zip(z[f"{a}_const_names"], z[f"{a}_const_values"]):
                 d[str(n)] = np.full(T, v)
             seqs.append(d)
+            files.append(os.path.basename(p))
             names = set(d) if names is None else names & set(d)
-    return {n: np.stack([s[n] for s in seqs], 1) for n in sorted(names)}, len(seqs)   # [T, R]
+    G = {n: np.stack([s[n] for s in seqs], 1) for n in sorted(names)}               # [T, R]
+    return (G, len(seqs), files) if with_files else (G, len(seqs))
 
 
 def main():
