@@ -67,8 +67,7 @@ class FDM:
         root = self.ac.root
         self.fcs = FCS(self.ac)
         self.mb = massbalance.MassBalance(massbalance.Config(root))
-        assert len(self.ac.engines) == 1, "one engine only (for now)"
-        self.prop = Propulsion(root, self.ac.engines[0]["doc"], device=device)
+        self.prop = Propulsion(self.ac, device=device)
         self.aero = Aerodynamics(root, device=device)
         self.P = {}
 
@@ -80,6 +79,11 @@ class FDM:
         The ECI quaternion comes back to ~1e-12, so a golden-seeded run is not bit-exact; RunIC is."""
         assert k0 >= 2
         P = {n: v[k0].clone() for n, v in G.items()}
+        from gpufdm.reset import loaded_template               # properties the golden does not record (system
+        like = next(iter(P.values()))                         # inputs such as /sim/... nodes): post-load values
+        for n, v in loaded_template(self.aircraft).items():
+            if n not in P:
+                P[n] = torch.full_like(like, v)
         for i in range(3):
             P[f"_prop/vel_h1[{i}]"] = G[VI[i]][k0 - 1].clone()
             P[f"_prop/vel_h2[{i}]"] = G[VI[i]][k0 - 2].clone()
@@ -103,8 +107,9 @@ class FDM:
                                torch.full_like(P["fcs/pitch-trim-error"], runic_pitch_integrator()))
         self.prop.reset_from(P)
         # mid-flight: the internal fuel flow equals the property while fuel remains; afterburner = throttle pos > 1
-        self.prop.ff = P["propulsion/engine/fuel-flow-rate-pps"] * 3600.0
-        self.prop.aug = P["fcs/throttle-pos-norm"] > 1.0
+        for e in self.prop.engines:
+            e.aug = P[e.thr_cmd] > 1.0
+            e.ff = P[e.p["fuel-flow-rate-pps"]] * 3600.0
         self.P = P
 
     # ------------------------------------------------------------------ one frame
@@ -137,7 +142,7 @@ class GraphedFDM(FDM):
 
     def _module_state(self):
         refs = list(self.fcs.state_refs())
-        refs += [(self.prop, a) for a in ("n1", "n2", "ff", "n2norm", "aug", "contents", "starved", "off", "ff_prop", "refuel")]
+        refs += list(self.prop.state_refs())
         return refs
 
     def capture(self, cmd):

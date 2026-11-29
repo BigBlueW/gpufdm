@@ -59,8 +59,9 @@ def main():
     seqs = R.load_sequences(a.runs)
     P0 = R.frame0(seqs, a.device)
     ic = torch.stack([P0[f"_ic[{i}]"] for i in range(5)], 1)
+    refuel = torch.tensor([s["refuel"] for s in seqs], device=a.device)     # refuel_*: propulsion/refuel = 1
     sim = FDM(a.device)
-    sim.reset(ic)
+    sim.reset(ic, refuel=refuel)
     both = sorted(n for n in P0 if n in sim.P and not n.startswith("_ic"))
     names = [n for n in both if n not in sim.unmodeled]
     D = diffs(sim, P0, both)
@@ -96,23 +97,23 @@ def main():
 
     # negative controls: must break exactness (and, on CUDA, the tolerance) somewhere
     class OnePass(FDM):
-        def _run(self, P, dt, engine, integrate):
+        def _run(self, P, dt, integrate):
             if dt == 0.0 and getattr(self, "_skip", False):
                 return
-            super()._run(P, dt, engine, integrate)
+            super()._run(P, dt, integrate)
             if dt == 0.0:
                 self._skip = True
 
     class WrongHistory(FDM):
-        def _run(self, P, dt, engine, integrate):
+        def _run(self, P, dt, integrate):
             if dt != 0.0:
                 for i in range(3):
                     P[f"_prop/acc_h1[{i}]"] = P[F.UVWIDOT[i]].clone()
-            super()._run(P, dt, engine, integrate)
+            super()._run(P, dt, integrate)
 
     for cls in (OnePass, WrongHistory):
         s = cls(a.device)
-        s.reset(ic)
+        s.reset(ic, refuel=refuel)
         n_bad = sum(1 for n in D if bool((~torch.isnan(P0[n]) & ((s.P[n] - P0[n]).abs() > 1e-9 * P0[n].abs() + 1e-12)).any()))
         print(f"negative control {cls.__name__}: {n_bad} channels off")
         if n_bad == 0:

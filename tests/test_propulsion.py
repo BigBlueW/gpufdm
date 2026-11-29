@@ -20,7 +20,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 
 from gpufdm.golden_io import DATA  # noqa: E402
-from gpufdm.model import engine_root, f16_root  # noqa: E402
+from gpufdm.model import load_aircraft  # noqa: E402
 from gpufdm.propulsion import Propulsion  # noqa: E402
 from test_fcs import load_sequences  # noqa: E402
 
@@ -37,7 +37,7 @@ def main():
     G, R, files = load_sequences(T, with_files=True)
     G = {k: torch.as_tensor(v, dtype=torch.float64, device=dev) for k, v in G.items()}
     man = {r["file"]: r for r in json.load(open(os.path.join(DATA, "manifest.json")))["runs"]}
-    prop = Propulsion(f16_root(), engine_root(), device=dev)
+    prop = Propulsion(load_aircraft("f16"), device=dev)
     P = {k: v[0].clone() for k, v in G.items()}
     prop.reset_from(P)
     prop.refuel = torch.tensor([bool(man.get(f, {}).get("refuel")) for f in files], device=dev)

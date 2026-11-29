@@ -119,79 +119,15 @@ class FDM(F.FDM):
     def __init__(self, device="cpu", n=None, aircraft="f16"):
         super().__init__(device, n, aircraft)
 
-    # ------------------------------------------------------------------ engine phases before tpRun
-    def _engine_outputs(self, P, thrust, n1, n2, ff_pps):
-        """FGPropulsion::Run bookkeeping for one engine with the given thrust (direct thruster along body x)."""
-        pr = self.prop
-        cg = [P["inertia/cg-x-in"], P["inertia/cg-y-in"], P["inertia/cg-z-in"]]
-        dx = IN2FT * (cg[0] - pr.thr_loc[0])
-        dy = IN2FT * (pr.thr_loc[1] - cg[1])
-        dz = IN2FT * (cg[2] - pr.thr_loc[2])
-        z = torch.zeros_like(thrust)
-        Fb = [thrust, z, z]
-        M = [dy * Fb[2] - dz * Fb[1], dz * Fb[0] - dx * Fb[2], dx * Fb[1] - dy * Fb[0]]
-        for i, a in enumerate("xyz"):
-            P[f"forces/fb{a}-prop-lbs"] = Fb[i]
-        for i, a in enumerate("lmn"):
-            P[f"moments/{a}-prop-lbsft"] = M[i]
-        P["propulsion/engine/n1"] = n1
-        P["propulsion/engine/n2"] = n2
-        P["propulsion/engine/thrust-lbs"] = thrust
-        P["propulsion/engine/fuel-flow-rate-pps"] = ff_pps
-        total = torch.zeros_like(thrust)                            # tanks unchanged (no fuel flow yet)
-        for i in range(len(pr.tanks)):
-            total = total + P[tank_prop(i, "contents-lbs")]
-        P["propulsion/total-fuel-lbs"] = total
-
-    def _mil_thrust(self, P, thr):
-        """FGTurbine::Trim() (the N2 it implies, no spool state), thr = throttle position (may exceed 1: afterburner)."""
-        pr = self.prop
-        get = lambda n: P[n]                                        # noqa: E731
-        aug_cmd = torch.where(thr > 1.0, thr - 1.0, torch.zeros_like(thr))
-        thr = torch.where(thr > 1.0, thr - aug_cmd, thr)
-        idle = pr.mil * pr.idle_fn(get)
-        mil = (pr.mil - idle) * pr.mil_fn(get)
-        n2 = pr.idle_n2 + thr * pr.n2_f
-        n2norm = (n2 - pr.idle_n2) / pr.n2_f
-        thrust = (idle + (mil * n2norm * n2norm)) * (1.0 - pr.bleed)
-        tdiff = (pr.max * pr.aug_fn(get)) - thrust
-        return torch.where(aug_cmd > 0.0, thrust + (tdiff * torch.clamp(aug_cmd, max=1.0)), thrust)
-
-    def _engine_trim(self, P, dt):
-        """RunIC passes (TotalDeltaT = 0 → tpTrim). No fuel flow: tanks unchanged, fuel-flow property 0."""
-        z = torch.zeros_like(P["fcs/throttle-pos-norm"])
-        self._engine_outputs(P, self._mil_thrust(P, P["fcs/throttle-pos-norm"]), self._n1, self._n2, z)
-
-    def _engine_spinup(self, P, dt):
-        """The starter frame: tpTrim → tpOff (not running) → tpSpinUp. SpinUp(): N2 → 25.18 at 3 %/s, N1 → 5.21
-        at 1 %/s (FGTurbine defaults; F100-PW-229 sets none of them), thrust 0, fuel flow 0."""
-        self._n2 = torch.where(self._n2 < 25.18, torch.minimum(self._n2 + dt * 3.0, torch.full_like(self._n2, 25.18)),
-                               self._n2)
-        self._n1 = torch.where(self._n1 < 5.21, torch.minimum(self._n1 + dt * 1.0, torch.full_like(self._n1, 5.21)),
-                               self._n1)
-        z = torch.zeros_like(self._n1)
-        self._engine_outputs(P, z, self._n1, self._n2, z)       # total-fuel-lbs: summed before DoRefuel
-        if self._refuel is not None:                            # the driver sets propulsion/refuel before this run()
-            pr = self.prop
-            cap = torch.tensor([t["capacity"] for t in pr.tanks], dtype=torch.float64, device=z.device)
-            contents = torch.stack([P[tank_prop(i, "contents-lbs")] for i in range(len(pr.tanks))], 1)
-            pct = 100.0 * contents / cap                        # as Propulsion.step's DoRefuel
-            notfull = pct < 99.99
-            fill = (6000.0 / 60.0 * dt) / torch.clamp(notfull.sum(1), min=1).to(torch.float64)
-            filled = torch.minimum(contents + fill[:, None], cap.expand_as(contents))
-            contents = torch.where(self._refuel[:, None] & notfull, filled, contents)
-            for i in range(len(pr.tanks)):
-                P[tank_prop(i, "contents-lbs")] = contents[:, i]
-
-    # ------------------------------------------------------------------ one FGFDMExec::Run with a given engine phase
-    def _run(self, P, dt, engine, integrate):
+    # ------------------------------------------------------------------ one FGFDMExec::Run
+    def _run(self, P, dt, integrate):
         propagate.step(P, dt, integrate=integrate)
         inertial.step(P)
         atmosphere.step(P)
         self.fcs.step(P, dt)
         self.mb.step(P)
         auxiliary.step(P)
-        engine(P, dt)
+        self.prop.step(P, dt)
         self.aero.step(P)
         accelerations.aircraft_step(P)
         accelerations.step(P)
@@ -255,13 +191,14 @@ class FDM(F.FDM):
             P[f"_acc/body-accel-{a}"] = torch.zeros_like(like)      # FGAccelerations::InitModel
         IC.set_initial_state(IC.resolve(ic), P)
         self.fcs.reset(like)
-        self._n1, self._n2 = torch.zeros_like(like), torch.zeros_like(like)
+        self.prop.refuel = None
+        self.prop.reset_to_ic(P)
 
         # 2. RunIC: two passes at dt = 0, then InitializeDerivatives
         P["simulation/sim-time-sec"] = torch.zeros_like(like)
-        self._run(P, 0.0, self._engine_trim, integrate=False)
+        self._run(P, 0.0, integrate=False)
         uvwidot_pass1 = [P[n].clone() for n in F.UVWIDOT]
-        self._run(P, 0.0, self._engine_trim, integrate=False)
+        self._run(P, 0.0, integrate=False)
         for i in range(3):
             P[f"_prop/vel_h1[{i}]"] = P[F.VI[i]].clone()
             P[f"_prop/vel_h2[{i}]"] = P[F.VI[i]].clone()
@@ -270,23 +207,15 @@ class FDM(F.FDM):
             for k in GEAR_UP:
                 P[k] = torch.zeros_like(like)
 
-        # 3. starter + run()
+        # 3. starter + run(): propulsion/starter_cmd = 1 reaches every engine (active_engine is still -1)
+        self.prop.set_starter(True)
+        if self._refuel is not None:                            # the driver sets propulsion/refuel before this run()
+            self.prop.refuel = self._refuel.clone()
         P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + F.DT
-        self._run(P, F.DT, self._engine_spinup, integrate=True)
+        self._run(P, F.DT, integrate=True)
 
-        # 4. set-running: FGPropulsion::SetEngineRunning also sets the FCS mixture command and position to 1
-        for i in range(len(self.ac.engines)):
-            P[indexed("fcs/mixture-cmd-norm", i)] = torch.ones_like(like)
-            P[indexed("fcs/mixture-pos-norm", i)] = torch.ones_like(like)
-        # GetSteadyState converges to N1 = N2 = 100 (throttle 1), military thrust
-        full = torch.full_like(like, 100.0)
-        thrust = self._mil_thrust(P, torch.ones_like(like))
-        total = P["propulsion/total-fuel-lbs"]                  # GetSteadyState does not re-sum the tanks: the
-        self._engine_outputs(P, thrust, full, full.clone(), P["propulsion/engine/fuel-flow-rate-pps"])
-        P["propulsion/total-fuel-lbs"] = total                  # starter frame's (pre-refuel) total stays
-        self.prop.reset_from(P)
-        self.prop.refuel = (torch.zeros_like(like, dtype=torch.bool) if self._refuel is None
-                            else self._refuel.clone())
+        # 4. propulsion/active_engine = 1 (no effect on the dynamics), propulsion/set-running = -1
+        self.prop.init_running(P, F.DT)
 
         # 5. commands
         for n, v in zip(F.CMD, RESET_CMD):

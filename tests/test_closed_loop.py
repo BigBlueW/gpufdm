@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
 from gpufdm.fdm import FDM  # noqa: E402
-from gpufdm.golden_io import runs  # noqa: E402
+from gpufdm.golden_io import DATA, runs  # noqa: E402
 
 WATCH = ["position/h-sl-ft", "position/lat-gc-deg", "position/long-gc-deg", "velocities/vt-fps",
          "attitude/phi-rad", "attitude/theta-rad", "attitude/psi-rad", "velocities/p-rad_sec", "velocities/q-rad_sec",
@@ -24,7 +24,9 @@ WATCH = ["position/h-sl-ft", "position/lat-gc-deg", "position/long-gc-deg", "vel
 
 
 def load(T):
-    seqs, cmds, tec, names = [], [], [], None
+    import json
+    man = {r["file"]: r for r in json.load(open(os.path.join(DATA, "manifest.json")))["runs"]}
+    seqs, cmds, tec, names, refuel = [], [], [], None, []
     for p in runs():
         z = np.load(p, allow_pickle=False)
         for a in ("ac0", "ac1"):
@@ -36,22 +38,26 @@ def load(T):
             seqs.append(d)
             cmds.append(z[f"{a}_cmd"][:T])
             tec.append(z[f"{a}_Tec2b"][:T + 1])
+            r = man.get(os.path.basename(p), {})
+            assert r.get("refuel_on_frame") is None or r["refuel_on_frame"] >= T, "refuel switched on inside the window"
+            refuel.append(bool(r.get("refuel")))
             names = set(d) if names is None else names & set(d)
     G = {n: np.stack([s[n] for s in seqs], 1) for n in sorted(names)}
-    return G, np.stack(cmds, 1), np.stack(tec, 1)          # [T+1, R], [T, R, 4], [T+1, R, 3, 3]
+    return G, np.stack(cmds, 1), np.stack(tec, 1), refuel  # [T+1, R], [T, R, 4], [T+1, R, 3, 3], [R]
 
 
 def main():
     dev = "cuda" if "--cuda" in sys.argv and torch.cuda.is_available() else "cpu"
     T = int(sys.argv[sys.argv.index("--frames") + 1]) if "--frames" in sys.argv else 600
     k0 = int(sys.argv[sys.argv.index("--k0") + 1]) if "--k0" in sys.argv else 3
-    G, C, TEC = load(T)
+    G, C, TEC, refuel = load(T)
     G = {k: torch.as_tensor(v, dtype=torch.float64, device=dev) for k, v in G.items()}
     C = torch.as_tensor(C, dtype=torch.float64, device=dev)
     TEC = torch.as_tensor(TEC, dtype=torch.float64, device=dev)
     R = C.shape[1]
     sim = FDM(dev)
     sim.seed_from_golden(G, k0, Tec2b=TEC)
+    sim.prop.refuel = torch.tensor(refuel, device=dev)            # refuel_* runs: propulsion/refuel = 1
     marks = {k0 + 1, k0 + 10, k0 + 60, k0 + 300, T}
     print(f"{R} runs, frames {k0}..{T} on {dev}")
     for k in range(k0, T):
