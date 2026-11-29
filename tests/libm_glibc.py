@@ -12,10 +12,21 @@ import torch
 
 
 def _safe(g):
+    """Python's math raises where C returns a value: overflow → ±inf (exp, pow), a pole → inf (pow(0, y < 0)),
+    a domain error → nan (torch.where evaluates both branches; the unused one may be invalid)."""
     def h(*a):
         try:
             return g(*a)
-        except (ValueError, OverflowError):     # torch.where evaluates both branches; the unused one may be invalid
+        except OverflowError:
+            if g is math.pow:
+                x, y = a
+                odd = float(y).is_integer() and int(y) % 2 == 1
+                return -math.inf if (x < 0 and odd) else math.inf
+            return math.inf
+        except ValueError:
+            if g is math.pow and a[0] == 0.0 and a[1] < 0.0:
+                odd = float(a[1]).is_integer() and int(a[1]) % 2 == 1
+                return math.copysign(math.inf, a[0]) if odd else math.inf
             return float("nan")
     return h
 

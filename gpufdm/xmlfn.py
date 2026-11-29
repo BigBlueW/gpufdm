@@ -127,8 +127,14 @@ _UNARY = {
     "sqrt": lambda x: _guard(x >= 0.0, torch.sqrt, x, -_HUGE),
     "sign": lambda x: torch.where(x < 0.0, -1.0, 1.0).to(DTYPE),              # 0 counts as positive
     "toradians": lambda x: x * math.pi / 180.0, "todegrees": lambda x: x * 180.0 / math.pi,
-    "integer": torch.trunc, "fraction": lambda x: x - torch.trunc(x),          # modf
+    "integer": torch.trunc, "fraction": lambda x: _modf_frac(x),
 }
+
+
+def _modf_frac(x):
+    """modf's fractional part: the sign of x (also -0.0 for negative integers), ±0 for ±inf."""
+    f = torch.where(torch.isinf(x), torch.zeros_like(x), x - torch.trunc(x))
+    return torch.copysign(f, x)
 _CMP = {"lt": torch.lt, "le": torch.le, "gt": torch.gt, "ge": torch.ge, "eq": torch.eq, "nq": torch.ne}
 
 
@@ -146,7 +152,8 @@ def _t(x):
 def _round(x):
     """C round(): halves away from zero (torch.round rounds half to even)."""
     r = torch.trunc(x)
-    return r + torch.where((x - r).abs() >= 0.5, torch.where(x < 0.0, -1.0, 1.0).to(DTYPE), torch.zeros_like(x))
+    out = r + torch.where((x - r).abs() >= 0.5, torch.where(x < 0.0, -1.0, 1.0).to(DTYPE), torch.zeros_like(x))
+    return torch.copysign(out, x)                     # round(-0.4) == -0.0
 
 
 def _interp1d(kids):
@@ -237,18 +244,18 @@ def compile_node(el, device=None, prefix=None):
         return lambda get: torch.pow(kids[0](get), kids[1](get))
     if tag == "atan2":
         return lambda get: torch.atan2(kids[0](get), kids[1](get))
-    if tag == "min":
+    if tag in ("min", "max"):
+        # start at ±HUGE_VAL and replace only on a strict < / >: the first of equal values (0.0 vs -0.0) wins
+        # and a NaN argument is skipped
+        lt = tag == "min"
+
         def f(get):
-            out = kids[0](get)
-            for k in kids[1:]:
-                out = torch.minimum(torch.as_tensor(out), torch.as_tensor(k(get)))
-            return out
-        return f
-    if tag == "max":
-        def f(get):
-            out = kids[0](get)
-            for k in kids[1:]:
-                out = torch.maximum(torch.as_tensor(out), torch.as_tensor(k(get)))
+            out = None
+            for k in kids:
+                x = _t(k(get))
+                if out is None:
+                    out = torch.full_like(x / 1.0, _HUGE if lt else -_HUGE)
+                out = torch.where((x < out) if lt else (x > out), x, out)
             return out
         return f
     if tag == "avg":
@@ -293,7 +300,7 @@ def compile_node(el, device=None, prefix=None):
             return torch.where(valid, pick, torch.zeros_like(pick))
         return f
     if tag == "mod":       # static_cast<int>(a) % static_cast<int>(b)
-        return lambda get: torch.fmod(torch.trunc(_t(kids[0](get))), torch.trunc(_t(kids[1](get))))
+        return lambda get: torch.fmod(torch.trunc(_t(kids[0](get))), torch.trunc(_t(kids[1](get)))) + 0.0  # int: no -0
     raise NotImplementedError(f"JSBSim function element <{tag}> is not supported yet")
 
 
