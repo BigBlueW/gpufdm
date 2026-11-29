@@ -20,6 +20,7 @@ from gpufdm import jsbmath as JM
 from gpufdm.aerodynamics import Aerodynamics
 from gpufdm.external import ExternalReactions
 from gpufdm.fcs import FCS
+from gpufdm.ground import GroundReactions
 from gpufdm.model import load_aircraft
 from gpufdm.props import indexed
 from gpufdm.propulsion import Propulsion, tank_prop
@@ -81,6 +82,7 @@ class FDM:
         self.mb = massbalance.MassBalance(massbalance.Config(root, self.prop.tanks))
         self.aero = Aerodynamics(root, device=device)
         self.ext = ExternalReactions(root, device=device)
+        self.ground = GroundReactions(root)
         self.P = {}
 
     # ------------------------------------------------------------------ seeding
@@ -153,6 +155,7 @@ class FDM:
         auxiliary.step(P)
         self.prop.step(P, DT)
         self.aero.step(P)
+        self.ground.step(P)
         self.ext.step(P)
         accelerations.aircraft_step(P)
         accelerations.step(P)

@@ -231,6 +231,15 @@ def set_initial_state(I, P):
     for k, a in enumerate("pqr"):
         P[f"velocities/{a}i-rad_sec"] = pqri[k]
     P["position/epa-rad"] = epa
+    # FGAuxiliary::SetInitialState: the NEU origin is the IC position moved to 0 ft geodetic altitude
+    slat, clat = torch.sin(L["geod_lat"]), torch.cos(L["geod_lat"])
+    RN = JM.rdiv(E.a, torch.sqrt(1.0 - E.e2 * slat * slat))
+    start = [(RN + 0.0) * clat * torch.cos(L["lon"]), (RN + 0.0) * clat * torch.sin(L["lon"]), ((1 - E.e2) * RN + 0.0) * slat]
+    S = JM.location(start, E)
+    for k in range(3):
+        P[f"_aux/neu0[{k}]"] = start[k]
+        for j in range(3):
+            P[f"_aux/neu_Tec2l[{k},{j}]"] = S["Tl2ec"][j][k]
     w = I.wind_ned()
     for k, a in enumerate(("north", "east", "down")):
         P[f"atmosphere/total-wind-{a}-fps"] = w[k]

@@ -1,0 +1,53 @@
+# tag  aircraft  vs_jsbsim arguments          (tools/run_scenarios.py runs every line, --probe added)
+# --- every aircraft that builds: 4 random ICs, 10 s of random full-deflection commands
+base_737 737 --vc 200:300 --n 4 --frames 600
+base_787-8 787-8 --vc 200:300 --n 4 --frames 600
+base_A320 A320 --vc 200:300 --n 4 --frames 600
+base_A4 A4 --n 4 --frames 600
+base_B747 B747 --vc 200:300 --n 4 --frames 600
+base_Concorde Concorde --vc 250:400 --n 4 --frames 600
+base_F4N F4N --n 4 --frames 600
+base_F80C F80C --n 4 --frames 600
+base_MD11 MD11 --vc 200:300 --n 4 --frames 600
+base_OV10 OV10 --vc 150:250 --n 4 --frames 600
+base_SGS SGS --alt 3000:8000 --vc 50:90 --n 4 --frames 600
+base_Shuttle Shuttle --alt 20000:50000 --vc 250:350 --n 4 --frames 600
+base_T37 T37 --vc 150:300 --n 4 --frames 600
+base_T38 T38 --n 4 --frames 600
+base_XB-70 XB-70 --vc 250:400 --n 4 --frames 600
+base_ball ball --vc 50:200 --n 4 --frames 600
+base_f15 f15 --n 4 --frames 600
+base_f16 f16 --n 4 --frames 600 --gear-up
+base_f22 f22 --n 4 --frames 600
+base_minisgs minisgs --alt 3000:8000 --vc 40:70 --n 4 --frames 600
+base_mk82 mk82 --vc 300:500 --n 4 --frames 600
+base_sgs126 sgs126 --alt 3000:8000 --vc 50:90 --n 4 --frames 600
+base_sgs233 sgs233 --alt 3000:8000 --vc 50:90 --n 4 --frames 600
+base_t6texan2 t6texan2 --vc 150:250 --n 4 --frames 600
+# --- long flights (300 s)
+long_f15 f15 --n 2 --frames 18000
+long_737 737 --vc 200:300 --n 2 --frames 18000
+long_T38 T38 --n 2 --frames 18000
+long_Concorde Concorde --vc 250:400 --n 2 --frames 18000
+# --- fuel: exhaustion, a lower-priority tank taking over, refuelling
+fuelout_f15 f15 --n 3 --frames 2400 --throttle-set 1 --set propulsion/tank/contents-lbs=40 --set propulsion/tank[1]/contents-lbs=40
+fuelout_A4 A4 --n 3 --frames 2400 --throttle-set 1 --set propulsion/tank/contents-lbs=30
+fuelout_737 737 --vc 200:300 --n 3 --frames 3000 --throttle-set 1 --set propulsion/tank/contents-lbs=30 --set propulsion/tank[1]/contents-lbs=30 --set propulsion/tank[2]/contents-lbs=60
+priority_737 737 --vc 200:300 --n 3 --frames 3000 --throttle-set 1 --set propulsion/tank/contents-lbs=30 --set propulsion/tank[1]/contents-lbs=30 --set propulsion/tank[2]/priority=2
+refuel_f16 f16 --n 3 --frames 1200 --gear-up --refuel --set propulsion/tank/contents-lbs=100 --set propulsion/tank[1]/contents-lbs=100
+# --- afterburner on/off (augmethod 2: T38, f16; augmethod 1: XB-70, F4N)
+ab_T38 T38 --n 3 --frames 1800 --throttle-set 0,1 --hold 240
+ab_XB70 XB-70 --vc 250:400 --n 3 --frames 1800 --throttle-set 0,1 --hold 240
+ab_F4N F4N --n 3 --frames 1800 --throttle-set 0,1 --hold 240
+ab_f16 f16 --n 3 --frames 1800 --gear-up --throttle-set 0,1 --hold 240
+# --- engine events: cutoff and in-flight relight, aborted start, stall, seizure
+relight_f15 f15 --vc 300:400 --n 3 --frames 2400 --event 60:propulsion/cutoff_cmd=1 --event 900:propulsion/cutoff_cmd=0 --event 900:propulsion/starter_cmd=1
+relight_A4 A4 --vc 300:400 --n 3 --frames 2400 --event 60:propulsion/cutoff_cmd=1 --event 900:propulsion/cutoff_cmd=0 --event 900:propulsion/starter_cmd=1
+abort_A4 A4 --vc 80:95 --n 3 --frames 2400 --event 60:propulsion/cutoff_cmd=1 --event 900:propulsion/cutoff_cmd=0
+stall_A4 A4 --n 3 --frames 1200 --throttle-set 0,1 --event 60:propulsion/engine/stalled=1
+seize_A4 A4 --n 3 --frames 1200 --event 60:propulsion/engine/seized=1
+# --- aerodynamics: high angle of attack (alphalimits: Concorde), near-zero airspeed, external forces
+highaoa_Concorde Concorde --vc 150:200 --n 3 --frames 1200 --elevator-bias -0.7 --amp 0.3
+highaoa_f22 f22 --vc 150:250 --n 3 --frames 1200 --elevator-bias -0.8 --amp 0.3
+slow_ball ball --vc 0:0.5 --n 3 --frames 300
+ext_ball ball --vc 50:200 --n 3 --frames 900 --event 60:fcs/parachute_reef_pos_norm=1 --event 30:propulsion/rocket_thrust=5000

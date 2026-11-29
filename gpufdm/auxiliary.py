@@ -164,6 +164,21 @@ def step(P):
     paN = [x * inv_g for x in pa]
 
     Tb2l = [[Tl2b[j][i] for j in range(3)] for i in range(3)]
+    ecef = [P[f"position/ecef-{a}-ft"] for a in "xyz"]
+    from gpufdm import inertial
+    Lv = JM.location(ecef, inertial.ELLIPSE)
+    if "metrics/visualrefpoint-x-in" in P:                  # vLocationVRP = LocalToLocation(Tb2l · VRPBody)
+        vrp = JM.add(JM.mv(Lv["Tl2ec"], _mv(Tb2l, _struct_to_body(P, "visualrefpoint"))), ecef)
+        V = JM.location(vrp, inertial.ELLIPSE)
+        P["position/vrp-gc-latitude_deg"] = V["lat"] * radtodeg
+        P["position/vrp-longitude_deg"] = V["lon"] * radtodeg
+        P["position/vrp-radius-ft"] = V["radius"]
+    if "_aux/neu0[0]" in P:                                  # GetNEUPositionFromStart: Tec2l·(r − r0), up = −down
+        T0 = [[P[f"_aux/neu_Tec2l[{i},{j}]"] for j in range(3)] for i in range(3)]
+        d = [ecef[k] - P[f"_aux/neu0[{k}]"] for k in range(3)]
+        neu = JM.mv(T0, d)
+        P["position/from-start-neu-n-ft"], P["position/from-start-neu-e-ft"] = neu[0], neu[1]
+        P["position/from-start-neu-u-ft"] = neu[2] * -1.0
     span = P["metrics/bw-ft"]
     agl = P["position/h-agl-ft"]
     vMac = _mv(Tb2l, _struct_to_body(P, "aero-rp"))
