@@ -71,7 +71,15 @@ def runic_pitch_integrator(theta0=0.0, phi0=0.0):
 
 
 class FDM:
-    def __init__(self, device="cpu", n=None, aircraft="f16"):
+    DIAGNOSTICS = True       # GraphedFDM: False
+
+    def __init__(self, device="cpu", n=None, aircraft="f16", diagnostics=None):
+        """diagnostics: also compute the properties no other model reads (contact heights above ground, orbital
+        parameters, inertial/NED speeds, terrain, VRP and from-start positions: ~40% of the kernels of an F-16
+        frame). Default True here (every property JSBSim has is compared by tests/tools), False for GraphedFDM
+        (the training speed path). Off: those properties keep their reset values and are listed in .unmodeled —
+        except the ones the aircraft's own XML reads (a function, a system input), which are always computed."""
+        self.diagnostics = self.DIAGNOSTICS if diagnostics is None else diagnostics
         self.device = device
         self.aircraft = aircraft
         self.ac = load_aircraft(aircraft)
@@ -84,6 +92,9 @@ class FDM:
         self.ext = ExternalReactions(root, device=device)
         self.ground = GroundReactions(root)
         self.P = {}
+        from gpufdm.reset import referenced_properties
+        needed = referenced_properties(self.ac)
+        self.want = lambda names: self.diagnostics or any(n in needed for n in names)
 
     # ------------------------------------------------------------------ seeding
     def seed_from_golden(self, G, k0, Tec2b=None):
@@ -147,15 +158,16 @@ class FDM:
     def step(self, cmd):
         P = self.P
         write_cmd(P, cmd, self.n_engines)
-        propagate.step(P, DT)
+        propagate.step(P, DT, want=self.want)
         inertial.step(P)
         atmosphere.step(P)
         self.fcs.step(P, DT)
         self.mb.step(P)
-        auxiliary.step(P)
+        auxiliary.step(P, want=self.want)
         self.prop.step(P, DT)
         self.aero.step(P)
-        self.ground.step(P)
+        if self.want(self.ground.names):
+            self.ground.step(P)
         self.ext.step(P)
         accelerations.aircraft_step(P)
         accelerations.step(P)
@@ -167,6 +179,7 @@ class FDM:
 
 
 class GraphedFDM(FDM):
+    DIAGNOSTICS = False
     """FDM whose whole frame is one CUDA graph: after capture, step() is a copy of the command plus one replay.
 
     CUDA graphs replay fixed memory addresses, so every piece of state (the property dict and the module

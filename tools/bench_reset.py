@@ -23,6 +23,8 @@ def main():
     ap.add_argument("--graph", action="store_true")
     ap.add_argument("--aircraft", default=None)
     ap.add_argument("--repeat", type=int, default=3)
+    ap.add_argument("--diagnostics", action="store_true",
+                    help="also compute the properties nothing else reads (the multi-aircraft version; off by default here)")
     a = ap.parse_args()
     from gpufdm.reset import FDM, GraphedFDM
     dev = "cuda"
@@ -35,6 +37,8 @@ def main():
                 for _ in range(a.frames // 30 + 1)]
         cls = GraphedFDM if a.graph else FDM
         kw = {"aircraft": a.aircraft} if a.aircraft else {}
+        if "diagnostics" in inspect.signature(cls.__init__).parameters:
+            kw["diagnostics"] = a.diagnostics
         if "n" in inspect.signature(cls.__init__).parameters:
             kw["n"] = n
         sim = cls(dev, **kw)

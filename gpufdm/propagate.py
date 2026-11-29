@@ -40,6 +40,11 @@ def _put_M(P, key, M):
             P[f"{key}[{i},{j}]"] = M[i][j]
 
 
+ORBITAL = ("orbital/specific-angular-momentum-ft2_sec", "orbital/inclination-deg", "orbital/right-ascension-deg",
+           "orbital/argument-of-perigee-deg", "orbital/eccentricity", "orbital/true-anomaly-deg",
+           "orbital/apoapsis-radius-ft", "orbital/periapsis-radius-ft", "orbital/period-sec")
+
+
 def _orbital(P, R0, V):
     """FGPropagate::ComputeOrbitalParameters (inertial position R0 and velocity V, ft and ft/s)."""
     GM = inertial.GM
@@ -84,7 +89,7 @@ def _orbital(P, R0, V):
     P["orbital/period-sec"] = period
 
 
-def step(P, dt=DT, integrate=True):
+def step(P, dt=DT, integrate=True, want=None):
     """integrate=False: FGFDMExec::IntegrationSuspended() (dt = 0, as in RunIC) — Integrate() is skipped entirely
     (no state change, no Normalize(), no history push); everything after it (frames, uvw, pqr, qdot, ...) still runs."""
     q = [P[f"_prop/q[{i}]"] for i in range(4)]
@@ -174,22 +179,27 @@ def step(P, dt=DT, integrate=True):
     P["position/h-sl-ft"] = L["radius"] - JM.sea_level_radius(L["lat"], E)
     P["position/h-sl-meters"] = P["position/h-sl-ft"] * 0.3048
     P["position/h-agl-ft"] = inertial.altitude_agl(L)
+    want = want or (lambda names: True)        # want(names): compute these diagnostic properties (see fdm.FDM)
     # tied getters that compute from the state on read
-    P["velocities/eci-velocity-mag-fps"] = JM.mag(vi)                         # GetInertialVelocityMagnitude
-    P["velocities/ned-velocity-mag-fps"] = JM.mag(uvw)                        # GetNEDVelocityMagnitude (|vUVW|)
-    P["position/geod-alt-km"] = L["geod_alt"] * 0.0003048
-    P["position/h-agl-km"] = P["position/h-agl-ft"] * 0.0003048
-    P["inertial/sea-level-radius_ft"] = JM.sea_level_radius(L["lat"], E)      # FGInertial in.Position
-    # GetTerrainElevation / GetLocalTerrainRadius: FGDefaultGroundCallback's contact point
-    # (SetPositionGeodetic(lon, geodetic lat, terrain elevation)) read back through FGLocation
-    slat, clat = torch.sin(L["geod_lat"]), torch.cos(L["geod_lat"])
-    RN = JM.rdiv(E.a, torch.sqrt(1.0 - E.e2 * slat * slat))
-    h = inertial.TERRAIN_ELEVATION
-    contact = [(RN + h) * clat * torch.cos(L["lon"]), (RN + h) * clat * torch.sin(L["lon"]), ((1 - E.e2) * RN + h) * slat]
-    C = JM.location(contact, E)
-    P["position/terrain-elevation-asl-ft"] = C["geod_alt"]
-    P["metrics/terrain-radius"] = C["radius"]
-    _orbital(P, ri, vi)
+    if want(("velocities/eci-velocity-mag-fps", "velocities/ned-velocity-mag-fps", "position/geod-alt-km",
+             "position/h-agl-km", "inertial/sea-level-radius_ft")):
+        P["velocities/eci-velocity-mag-fps"] = JM.mag(vi)                         # GetInertialVelocityMagnitude
+        P["velocities/ned-velocity-mag-fps"] = JM.mag(uvw)                        # GetNEDVelocityMagnitude (|vUVW|)
+        P["position/geod-alt-km"] = L["geod_alt"] * 0.0003048
+        P["position/h-agl-km"] = P["position/h-agl-ft"] * 0.0003048
+        P["inertial/sea-level-radius_ft"] = JM.sea_level_radius(L["lat"], E)      # FGInertial in.Position
+    if want(("position/terrain-elevation-asl-ft", "metrics/terrain-radius")):
+        # GetTerrainElevation / GetLocalTerrainRadius: FGDefaultGroundCallback's contact point
+        # (SetPositionGeodetic(lon, geodetic lat, terrain elevation)) read back through FGLocation
+        slat, clat = torch.sin(L["geod_lat"]), torch.cos(L["geod_lat"])
+        RN = JM.rdiv(E.a, torch.sqrt(1.0 - E.e2 * slat * slat))
+        h = inertial.TERRAIN_ELEVATION
+        contact = [(RN + h) * clat * torch.cos(L["lon"]), (RN + h) * clat * torch.sin(L["lon"]), ((1 - E.e2) * RN + h) * slat]
+        C = JM.location(contact, E)
+        P["position/terrain-elevation-asl-ft"] = C["geod_alt"]
+        P["metrics/terrain-radius"] = C["radius"]
+    if want(ORBITAL):
+        _orbital(P, ri, vi)
     _put_M(P, "Tl2b", Tl2b)
     _put_M(P, "_prop/Ti2b", Ti2b)
     _put_M(P, "_prop/Tec2b", Tec2b)

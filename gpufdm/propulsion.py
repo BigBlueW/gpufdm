@@ -432,10 +432,12 @@ class Turbine:
             t_thrust = torch.where(self.injection, t_thrust * _t(inj_fn(get), qbar), t_thrust)
 
         # ---- select by phase
+        is_ph = [(code, phase == code) for code in (RUN, OFF, SPINUP, START, STALL, SEIZE)]   # once, not per variable
+
         def sel(run, off, spin, start, stall, seize, trim):
             out = trim
-            for code, v in ((RUN, run), (OFF, off), (SPINUP, spin), (START, start), (STALL, stall), (SEIZE, seize)):
-                out = torch.where(phase == code, v, out)
+            for (_, m), v in zip(is_ph, (run, off, spin, start, stall, seize)):
+                out = torch.where(m, v, out)
             return out
 
         F, T = torch.zeros_like(running), torch.ones_like(running)
@@ -446,12 +448,13 @@ class Turbine:
         self.running = sel(T, F, F, st_running, running, F, running)
         self.starter = sel(F, starter, starter, st_starter, starter, starter, starter)
         self.aug = sel(r_aug, F, self.aug, self.aug, self.aug, self.aug, t_aug)
-        self.n2norm = torch.where(phase == RUN, r_n2norm, self.n2norm)
-        self.ctsfc = torch.where(phase == RUN, r_ctsfc, self.ctsfc)
-        self.injection = torch.where(phase == RUN, r_injection, self.injection)
-        self.inj_timer = torch.where(phase == RUN, r_timer, self.inj_timer)
-        self.inj_water = torch.where(phase == RUN, r_water, self.inj_water)
-        self.stalled = torch.where((phase == STALL) & clear, F, self.stalled)
+        is_run, is_stall = is_ph[0][1], is_ph[4][1]
+        self.n2norm = torch.where(is_run, r_n2norm, self.n2norm)
+        self.ctsfc = torch.where(is_run, r_ctsfc, self.ctsfc)
+        self.injection = torch.where(is_run, r_injection, self.injection)
+        self.inj_timer = torch.where(is_run, r_timer, self.inj_timer)
+        self.inj_water = torch.where(is_run, r_water, self.inj_water)
+        self.stalled = torch.where(is_stall & clear, F, self.stalled)
         self.cutoff = cutoff
         self.phase = sel(r_phase, phase, s_phase, st_phase, torch.where(clear, RUN, STALL), phase, phase)
         return thrust

@@ -130,20 +130,21 @@ def loaded_template(aircraft="f16"):
 
 
 class FDM(F.FDM):
-    def __init__(self, device="cpu", n=None, aircraft="f16"):
-        super().__init__(device, n, aircraft)
+    def __init__(self, device="cpu", n=None, aircraft="f16", diagnostics=None):
+        super().__init__(device, n, aircraft, diagnostics)
 
     # ------------------------------------------------------------------ one FGFDMExec::Run
     def _run(self, P, dt, integrate):
-        propagate.step(P, dt, integrate=integrate)
+        propagate.step(P, dt, integrate=integrate, want=self.want)
         inertial.step(P)
         atmosphere.step(P)
         self.fcs.step(P, dt)
         self.mb.step(P)
-        auxiliary.step(P)
+        auxiliary.step(P, want=self.want)
         self.prop.step(P, dt)
         self.aero.step(P)
-        self.ground.step(P)
+        if self.want(self.ground.names):
+            self.ground.step(P)
         self.ext.step(P)
         accelerations.aircraft_step(P)
         accelerations.step(P)
@@ -172,7 +173,7 @@ class FDM(F.FDM):
         mask = mask.to(self.device)
         idx = torch.nonzero(mask).flatten()                      # the one host sync of a masked reset
         if getattr(self, "_scratch", None) is None:
-            self._scratch = FDM(self.device, aircraft=self.aircraft)
+            self._scratch = FDM(self.device, aircraft=self.aircraft, diagnostics=self.diagnostics)
         sc = self._scratch
         sc._reset_all(ic.to(self.device).index_select(0, idx),
                       None if refuel is None else refuel.to(self.device).index_select(0, idx), gear_up, starter_frame)

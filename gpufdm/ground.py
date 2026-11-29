@@ -20,6 +20,7 @@ TS2B = [[-INCHTOFT, 0., 0.], [0., INCHTOFT, 0.], [0., 0., -INCHTOFT]]
 class GroundReactions:
     def __init__(self, root):
         self.units = []
+        self.names = ()
         gr = root.find("ground_reactions")
         if gr is None:
             return
@@ -27,6 +28,7 @@ class GroundReactions:
             kind = "gear/unit" if c.get("type") == "BOGEY" else "contact/unit"
             loc = U.triplet(c.find("location"), "IN")
             self.units.append((indexed(kind, i) + "/AGL-ft", loc))
+        self.names = tuple(n for n, _ in self.units)
 
     def step(self, P):
         if not self.units:

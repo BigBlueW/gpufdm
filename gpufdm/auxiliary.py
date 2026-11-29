@@ -89,7 +89,7 @@ def _struct_to_body(P, prefix):
     return [inchtoft * (cg[0] - r[0]), inchtoft * (r[1] - cg[1]), inchtoft * (cg[2] - r[2])]
 
 
-def step(P):
+def step(P, want=None):
     u, v, w = P["velocities/u-fps"], P["velocities/v-fps"], P["velocities/w-fps"]
     p, q, r = P["velocities/p-rad_sec"], P["velocities/q-rad_sec"], P["velocities/r-rad_sec"]
     phi, tht = P["attitude/phi-rad"], P["attitude/theta-rad"]
@@ -164,21 +164,25 @@ def step(P):
     paN = [x * inv_g for x in pa]
 
     Tb2l = [[Tl2b[j][i] for j in range(3)] for i in range(3)]
-    ecef = [P[f"position/ecef-{a}-ft"] for a in "xyz"]
-    from gpufdm import inertial
-    Lv = JM.location(ecef, inertial.ELLIPSE)
-    if "metrics/visualrefpoint-x-in" in P:                  # vLocationVRP = LocalToLocation(Tb2l · VRPBody)
-        vrp = JM.add(JM.mv(Lv["Tl2ec"], _mv(Tb2l, _struct_to_body(P, "visualrefpoint"))), ecef)
-        V = JM.location(vrp, inertial.ELLIPSE)
-        P["position/vrp-gc-latitude_deg"] = V["lat"] * radtodeg
-        P["position/vrp-longitude_deg"] = V["lon"] * radtodeg
-        P["position/vrp-radius-ft"] = V["radius"]
-    if "_aux/neu0[0]" in P:                                  # GetNEUPositionFromStart: Tec2l·(r − r0), up = −down
-        T0 = [[P[f"_aux/neu_Tec2l[{i},{j}]"] for j in range(3)] for i in range(3)]
-        d = [ecef[k] - P[f"_aux/neu0[{k}]"] for k in range(3)]
-        neu = JM.mv(T0, d)
-        P["position/from-start-neu-n-ft"], P["position/from-start-neu-e-ft"] = neu[0], neu[1]
-        P["position/from-start-neu-u-ft"] = neu[2] * -1.0
+    want = want or (lambda names: True)
+    vrp_names = ("position/vrp-gc-latitude_deg", "position/vrp-longitude_deg", "position/vrp-radius-ft")
+    neu_names = ("position/from-start-neu-n-ft", "position/from-start-neu-e-ft", "position/from-start-neu-u-ft")
+    if want(vrp_names + neu_names):
+        ecef = [P[f"position/ecef-{a}-ft"] for a in "xyz"]
+        from gpufdm import inertial
+        Lv = JM.location(ecef, inertial.ELLIPSE)
+        if "metrics/visualrefpoint-x-in" in P and want(vrp_names):    # vLocationVRP = LocalToLocation(Tb2l · VRPBody)
+            vrp = JM.add(JM.mv(Lv["Tl2ec"], _mv(Tb2l, _struct_to_body(P, "visualrefpoint"))), ecef)
+            V = JM.location(vrp, inertial.ELLIPSE)
+            P["position/vrp-gc-latitude_deg"] = V["lat"] * radtodeg
+            P["position/vrp-longitude_deg"] = V["lon"] * radtodeg
+            P["position/vrp-radius-ft"] = V["radius"]
+        if "_aux/neu0[0]" in P and want(neu_names):               # GetNEUPositionFromStart: Tec2l·(r − r0), up = −down
+            T0 = [[P[f"_aux/neu_Tec2l[{i},{j}]"] for j in range(3)] for i in range(3)]
+            d = [ecef[k] - P[f"_aux/neu0[{k}]"] for k in range(3)]
+            neu = JM.mv(T0, d)
+            P["position/from-start-neu-n-ft"], P["position/from-start-neu-e-ft"] = neu[0], neu[1]
+            P["position/from-start-neu-u-ft"] = neu[2] * -1.0
     span = P["metrics/bw-ft"]
     agl = P["position/h-agl-ft"]
     vMac = _mv(Tb2l, _struct_to_body(P, "aero-rp"))
