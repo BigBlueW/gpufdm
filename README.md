@@ -64,15 +64,41 @@ print(sim.P["position/h-sl-ft"][:3], sim.P["velocities/vc-kts"][:3])
 | RunIC + engine start, masked resets | `reset.py` | every written channel bit for bit under glibc (`tests/test_reset.py --glibc`); closed-loop replay from frame 0 (`golden/replay_fdm.py --fdm gpufdm.reset:FDM`) |
 | Whole frame as one CUDA graph | `graphify.py`, `fdm.GraphedFDM`, `reset.GraphedFDM` | bit for bit with eager execution (`tests/test_graph.py`, `tests/test_reset_graph.py`) |
 
-**Speed** (`tools/bench.py`, RTX 5090, float64):
+**Speed.** Two sets of numbers, from two versions of the code; read them as that.
+
+*`master` version (F-16 only, one fixed set of kernels), RTX 5090, float64, `tools/bench.py`, 2026-11-10, torch 2.11, one run each:*
 
 | | per frame | 65 536 aircraft | 131 072 aircraft |
 |---|---|---|---|
 | eager (`FDM`) | ~15 ms (bound by the launch cost of ~1000 kernels) | 4.3 M aircraft-frames/s | — |
 | one CUDA graph per frame (`GraphedFDM`) | 7.7–8.5 ms | 8.5 M | **15.4 M aircraft-frames/s ≈ 17 500 × one CPU JSBSim process** |
 
-Measured on 2026-11-10 (torch 2.11, one run each). The CPU reference is 880 aircraft-frames/s for one JSBSim
-process stepping the same aircraft (`golden/replay_fdm.py`).
+*`multi-aircraft` branch against `master`, same F-16, same random ICs and commands, laptop RTX 4050 6 GB, float64,
+`tools/bench_reset.py`, 300 frames, best of three:*
+
+| | `master` | branch | change |
+|---|---|---|---|
+| one CUDA graph, 4096 aircraft | 551 k aircraft-frames/s | 459 k | −17 % |
+| one CUDA graph, 16 384 aircraft | 1.94 M | 1.61 M | −17 % |
+| eager, per frame (CPU launch bound, the same at 4096 and 16 384) | 34 ms | 42 ms | +22 % slower |
+| one CUDA graph, 16 384, `diagnostics=True` | 1.94 M | 1.24 M | −36 % |
+
+Why the branch is slower: it runs one generic code path for every aircraft, so each frame issues more, smaller
+kernels than the F-16-only version (about 6400 kernels per frame against 5132; 8460 with diagnostics on). Graph mode
+scales with the kernel count; eager mode is limited by how fast the CPU can launch them. The
+F-16 (one tank priority, no engine functions, fixed detents) does not need most of the generality it pays for (an engine-function pass
+for engines without functions, the tank-priority sort, the kinematic detent loops). `diagnostics=False` (the default
+of `GraphedFDM`) skips every output that nothing reads: properties the aircraft XML references are always computed,
+and `FDM(diagnostics=True)` (the default of `FDM`) keeps the full JSBSim property set. Results are bit for bit the
+same either way (checked on CPU against JSBSim, and on the GPU against `master`: 15 flight properties bit for bit,
+GPU vs CPU ≤ 5e-13).
+
+TODO before the multi-aircraft code replaces the F-16-only version: win the speed back by specialising at load time
+per aircraft (skip the tank sort when there is one priority, do not build engine functions that do not exist, fix the
+number of kinematic detents at load and run them as direct operations), staying bit for bit identical.
+
+The CPU reference is 880 aircraft-frames/s for one JSBSim process stepping the same aircraft
+(`golden/replay_fdm.py`).
 
 **Two numerical traps** (`tests/scan_scalar_div.py` finds them): torch computes `scalar / tensor` as
 `reciprocal(t) * s` (two roundings), and on CUDA `tensor / scalar` as `t * (1/s)` (e.g. `/ 0.3048` is 1 ulp off for
