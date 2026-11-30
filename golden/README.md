@@ -92,7 +92,7 @@ feeds the recorded commands.
 - **CPU, glibc transcendentals (`--glibc --exact`): 81 of 81 aircraft sequences bit for bit on every recorded channel
   the port models, for the whole run** (61 grid/manoeuvre runs up to 60 s, 16 duel aircraft 300 s). This is the
   proof that the arithmetic is ported exactly; ~10 000 aircraft-frames/s at batch 81.
-  Rerun on the `multi-aircraft` branch (2026-11-30, `--glibc --exact`): 86 sequences (70 grid/manoeuvre runs, 16 duel
+  Rerun with the multi-aircraft code (2026-11-30, `--glibc --exact`): 86 sequences (70 grid/manoeuvre runs, 16 duel
   aircraft), no channel exceeded in any run.
 - **CUDA (`reset:GraphedFDM`, default tolerance table)**: CUDA's sin/cos/atan2/pow differ from glibc by 1 ulp in a
   few % of arguments, so the runs drift from frame 1 at the ulp level. No key channel (h, vt, φ/θ/ψ, α, thrust, fuel)

@@ -136,25 +136,25 @@ that sequence (`tests/test_rng.py` checks it against JSBSim sensors bit for bit)
 
 **Speed.** Two sets of numbers, from two versions of the code; read them as that.
 
-*`master` version (F-16 only, one fixed set of kernels), RTX 5090, float64, `tools/bench.py`, 2026-11-10, torch 2.11, one run each:*
+*The F-16-only version (commit `60d4ecc`, before the multi-aircraft work; one fixed set of kernels), RTX 5090, float64, `tools/bench.py`, 2026-11-10, torch 2.11, one run each:*
 
 | | per frame | 65 536 aircraft | 131 072 aircraft |
 |---|---|---|---|
 | eager (`FDM`) | ~15 ms (bound by the launch cost of ~1000 kernels) | 4.3 M aircraft-frames/s | — |
 | one CUDA graph per frame (`GraphedFDM`) | 7.7–8.5 ms | 8.5 M | **15.4 M aircraft-frames/s ≈ 17 500 × one CPU JSBSim process** |
 
-*`multi-aircraft` branch against `master`, same F-16, same random ICs and commands, laptop RTX 4050 6 GB, float64,
+*Current code against that F-16-only version (`60d4ecc`), same F-16, same random ICs and commands, laptop RTX 4050 6 GB, float64,
 `tools/bench_reset.py`, 300 frames, best of three:*
 
-| | `master` | branch | change |
+| | F-16-only (`60d4ecc`) | current | change |
 |---|---|---|---|
 | one CUDA graph, 4096 aircraft | 555 k aircraft-frames/s | 567 k | +2 % |
 | one CUDA graph, 16 384 aircraft | 1.939 M | 1.937 M | ±0 % |
 | eager, per frame (CPU launch bound, the same at 4096 and 16 384) | 33.6 ms | 32.7 ms | 3 % faster |
 | one CUDA graph, 16 384, `diagnostics=True` | 1.939 M | 1.43 M | −26 % |
 
-Tensor operations per frame (`tools/count_ops.py`, a stand-in for the kernel count): `master` 5128, branch 5025
-(7000 with diagnostics on). An earlier state of the branch (6473 operations) was 17 % slower in graph mode and 22 % slower
+Tensor operations per frame (`tools/count_ops.py`, a stand-in for the kernel count): F-16-only version 5128, current 5025
+(7000 with diagnostics on). An earlier state of the multi-aircraft work (6473 operations) was 17 % slower in graph mode and 22 % slower
 in eager mode; what won it back, without changing a bit of the results: the kinematic flight-control component runs only
 as many masked passes as it has detent intervals (one for the usual two-detent actuator, not three) with its rates and tables
 computed at load (`tests/test_kinematic.py` checks it against the plain port of the C++ loop, bit for bit, on random detents,
