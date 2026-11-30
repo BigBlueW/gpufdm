@@ -22,46 +22,88 @@ def _numbers(text):
     return [float(x) for x in text.split()]
 
 
+_AXES = {"": 0, "row": 0, "axis1": 0, "column": 1, "axis2": 1, "table": 2, "axis3": 2}
+
+
+def _axis(lookup):
+    """FGTable ParseLookupAxis: row/axis1, column/axis2, table/axis3, axisN."""
+    if lookup in _AXES:
+        return _AXES[lookup]
+    assert lookup.startswith("axis") and lookup[4:].isdigit() and int(lookup[4:]) >= 1, \
+        f"FGTable: lookup axis specification not understood: {lookup}"
+    return int(lookup[4:]) - 1
+
+
+def _leaf(text, dev, dims=None):
+    """A numeric <tableData>: 1D (x y pairs) or 2D (header line of column keys, then key + values per row).
+    FGTable InferLeafDimension: one line of two numbers or every line two numbers is 1D, a second line one number longer
+    than the first is 2D."""
+    lines = [l.split() for l in text.strip().splitlines() if l.strip()]
+    if dims is None:
+        dims = 2 if len(lines) > 1 and len(lines[1]) == len(lines[0]) + 1 else 1
+    if dims == 1:
+        v = torch.tensor([float(x) for l in lines for x in l], dtype=DTYPE, device=dev).reshape(-1, 2)
+        return ("1", v[:, 0].contiguous(), v[:, 1].contiguous())
+    cols = torch.tensor([float(x) for x in lines[0]], dtype=DTYPE, device=dev)
+    rows = torch.tensor([float(l[0]) for l in lines[1:]], dtype=DTYPE, device=dev)
+    data = torch.tensor([[float(x) for x in l[1:]] for l in lines[1:]], dtype=DTYPE, device=dev)
+    return ("2", rows, cols, data)
+
+
+def _node(el, dev, top_dims=None):
+    """FGTable's nesting: a <table> with one <tableData> child is a 1D / 2D table; several <tableData> children
+    (each with a breakPoint) are the slices of an N-D table along the next axis, each slice a table of one dimension
+    less (a numeric leaf, or a <tableData> that itself holds <tableData> slices). Returns (node, dimension count)."""
+    kids = el.findall("tableData")
+    if el.tag == "tableData" and not kids:
+        node = _leaf(el.text, dev)
+    elif el.tag != "tableData" and len(kids) == 1:
+        node = _leaf(kids[0].text, dev, top_dims)
+    elif len(kids) > 1:
+        subs = [_node(k, dev) for k in kids]
+        dims = {d for _, d in subs}
+        assert len(dims) == 1, "FGTable: inconsistent sub-table dimensionality in nested table"
+        d = dims.pop() + 1
+        assert d >= 3, "FGTable: nested tables must contain at least 2D subtables"
+        assert all(k.get("breakPoint") is not None for k in kids), "FGTable: missing breakPoint on <tableData>"
+        breaks = [float(k.get("breakPoint")) for k in kids]
+        assert all(breaks[i] > breaks[i - 1] for i in range(1, len(breaks))), \
+            "FGTable: breakpoint lookup is not monotonically increasing"
+        return ("n", torch.tensor(breaks, dtype=DTYPE, device=dev), [n for n, _ in subs]), d
+    else:
+        raise AssertionError("FGTable: <tableData> elements are missing")
+    return node, (2 if node[0] == "2" else 1)
+
+
+def _to(node, dev):
+    if node[0] == "n":
+        return ("n", node[1].to(dev), [_to(n, dev) for n in node[2]])
+    return (node[0],) + tuple(t.to(dev) for t in node[1:])
+
+
 class Table:
-    """1D (row), 2D (row × column) or 3D (row × column × table) lookup, batched over the keys."""
+    """1D (row), 2D (row × column) or N-D lookup (a <tableData breakPoint> slice per value of the next axis, nested
+    for 4D and up), batched over the keys."""
 
     def __init__(self, el, device=None, prefix=None):
         # FGTable::bind: a named table (not internal) is a property whose value is the lookup (tied getter)
         nm = el.get("name")
         self.name = None if not nm or el.get("type") == "internal" else _table_prop(nm, prefix)
         self.last = None
-        self.vars = {}
-        for iv in el.findall("independentVar"):
-            self.vars[iv.get("lookup", "row")] = _hash(canon(iv.text), prefix)
-        datas = el.findall("tableData")
-        dev = device
-        if "table" in self.vars:                              # 3D: one 2D table per breakpoint
-            self.kind = 3
-            self.breaks = torch.tensor([float(d.get("breakPoint")) for d in datas], dtype=DTYPE, device=dev)
-            self.sub = [self._parse2d(d.text, dev) for d in datas]
-        elif "column" in self.vars:
-            self.kind = 2
-            self.rows, self.cols, self.data = self._parse2d(datas[0].text, dev)
-        else:
-            self.kind = 1
-            v = torch.tensor(_numbers(datas[0].text), dtype=DTYPE, device=dev).reshape(-1, 2)
-            self.x, self.y = v[:, 0].contiguous(), v[:, 1].contiguous()
-
-    @staticmethod
-    def _parse2d(text, dev):
-        lines = [l.split() for l in text.strip().splitlines() if l.strip()]
-        cols = torch.tensor([float(x) for x in lines[0]], dtype=DTYPE, device=dev)
-        rows = torch.tensor([float(l[0]) for l in lines[1:]], dtype=DTYPE, device=dev)
-        data = torch.tensor([[float(x) for x in l[1:]] for l in lines[1:]], dtype=DTYPE, device=dev)
-        return rows, cols, data
+        axes = {_axis(iv.get("lookup", "row")): _hash(canon(iv.text), prefix) for iv in el.findall("independentVar")}
+        dims = None
+        if axes:
+            n = max(axes) + 1
+            assert all(i in axes for i in range(n)), "FGTable: missing lookup axis"
+            dims = n
+        self.node, nd = _node(el, device, dims)
+        assert dims is None or dims == nd, \
+            f"FGTable: {dims} lookup axes were declared, but the tableData nesting implies a {nd}D table."
+        self.nd = nd
+        self.axes = [axes[i] for i in range(nd)]
 
     def to(self, device):
-        for k, v in list(self.__dict__.items()):
-            if torch.is_tensor(v):
-                setattr(self, k, v.to(device))
-        if self.kind == 3:
-            self.breaks = self.breaks.to(device)
-            self.sub = [tuple(t.to(device) for t in s) for s in self.sub]
+        self.node = _to(self.node, device)
         return self
 
     @staticmethod
@@ -101,23 +143,31 @@ class Table:
         return out
 
     def _lookup(self, get):
-        rk = get(self.vars["row"])
-        if getattr(self, "_dev", None) != rk.device:           # built on the CPU by a module that was given no device
-            self.to(rk.device)                                 # (the eager reset runs before any CUDA-graph capture)
-            self._dev = rk.device
-        if self.kind == 1:
-            return self._eval1(self.x, self.y, rk)
-        ck = get(self.vars["column"])
-        if self.kind == 2:
-            return self._eval2(self.rows, self.cols, self.data, rk, ck)
-        tk = get(self.vars["table"])
-        vals = torch.stack([self._eval2(*s, rk, ck) for s in self.sub])      # [T, N]
-        t, tf = self._seg(self.breaks, tk)
-        idx = torch.arange(tk.shape[0], device=tk.device)
+        keys = [get(v) for v in self.axes]
+        if getattr(self, "_dev", None) != keys[0].device:      # built on the CPU by a module that was given no device
+            self.to(keys[0].device)                            # (the eager reset runs before any CUDA-graph capture)
+            self._dev = keys[0].device
+        return self._eval(self.node, keys)
+
+    @staticmethod
+    def _eval(node, keys):
+        if node[0] == "1":
+            return Table._eval1(node[1], node[2], keys[0])
+        if node[0] == "2":
+            return Table._eval2(node[1], node[2], node[3], keys[0], keys[1])
+        breaks, subs = node[1], node[2]
+        outer = keys[Table._dims(node) - 1]
+        vals = torch.stack([Table._eval(n, keys) for n in subs])      # [T, N]
+        t, tf = Table._seg(breaks, outer)
+        idx = torch.arange(outer.shape[0], device=outer.device)
         y0 = vals[t - 1, idx]
         out = tf * (vals[t, idx] - y0) + y0
-        # FGTable 3D: outer key at or beyond an end breakpoint → that table's value (FGTable.cpp:576-579)
-        return torch.where(tk <= self.breaks[0], vals[0], torch.where(tk >= self.breaks[-1], vals[-1], out))
+        # FGTable ND: outer key at or beyond an end breakpoint → that slice's value (FGTable.cpp, GetValue(const double*))
+        return torch.where(outer <= breaks[0], vals[0], torch.where(outer >= breaks[-1], vals[-1], out))
+
+    @staticmethod
+    def _dims(node):
+        return {"1": 1, "2": 2}[node[0]] if node[0] != "n" else Table._dims(node[2][0]) + 1
 
 
 _HUGE = float("inf")                                          # HUGE_VAL

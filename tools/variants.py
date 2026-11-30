@@ -390,6 +390,38 @@ def variants():
     V["tpr_reverse_full"] = (tpr(tpr_minimal), ["--alt", "4000:12000", "--vc", "100:150", "--frames", "900", "--hold", "300",
                                                 "--throttle-set", "1"] + TPR_REV, "L410")
 
+    # ---- N-dimensional nested tables (FGTable ND): a drag term looked up in a 4D / 5D table on f15
+    def nd_table(dims):
+        keys = [("row", "aero/alpha-deg", [-10, 0, 10, 30]), ("column", "aero/beta-deg", [-20, 0, 20]),
+                ("table", "velocities/vc-kts", [100, 250, 400]), ("axis4", "position/h-sl-ft", [0, 10000, 30000]),
+                ("axis5", "fcs/elevator-pos-norm", [-1, 0, 1])][:dims]
+
+        def f(root, acdir):
+            val = [0]
+
+            def leaf():
+                cols, rows = keys[1][2], keys[0][2]
+                txt = "\n   " + " ".join(f"{c:g}" for c in cols) + "\n"
+                for r in rows:
+                    val[0] += 1
+                    txt += f"{r:g} " + " ".join(f"{0.0007 * (val[0] + 3 * j) ** 0.5:.6f}" for j in range(len(cols))) + "\n"
+                return txt
+
+            def slices(level):                                # slices along axis `level` (>= 2) of the table
+                return "".join(f'<tableData breakPoint="{bp}">' + (leaf() if level == 2 else slices(level - 1)) +
+                               "</tableData>" for bp in keys[level][2])
+            tab = "<table>" + "".join(f'<independentVar lookup="{lk}">{p}</independentVar>' for lk, p, _ in keys)
+            tab += slices(dims - 1)
+            tab += "</table>"
+            drag = ET.fromstring('<axis name="DRAG"><function name="aero/coefficient/CDnd"><product>'
+                                 '<property>aero/qbar-psf</property><property>metrics/Sw-sqft</property>' + tab +
+                                 '</product></function></axis>')
+            root.find("aerodynamics").append(drag)
+        return f
+
+    V["tbl_nd3"] = (nd_table(3), ["--n", "3", "--frames", "600", "--hold", "40"], "f15")
+    V["tbl_nd4"] = (nd_table(4), ["--n", "3", "--frames", "600", "--hold", "40"], "f15")
+    V["tbl_nd5"] = (nd_table(5), ["--n", "3", "--frames", "600", "--hold", "40"], "f15")
     # ---- turbine engine driving a propeller (C130's t56: FGTurbine hands its thrust to FGPropeller as the power)
     TP = ["--alt", "3000:20000", "--vc", "150:300", "--frames", "900", "--hold", "90"]
 
