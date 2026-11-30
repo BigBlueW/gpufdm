@@ -1,6 +1,6 @@
-# gpufdm — JSBSim 1.3.1's F-16, batched on the GPU
+# gpufdm — JSBSim 1.3.1, batched on the GPU
 
-A port of JSBSim's flight dynamics (version 1.3.1, the F-16 model) to batched PyTorch, so that thousands of aircraft
+A port of JSBSim's flight dynamics (version 1.3.1; the F-16 first, now most of the bundled aircraft) to batched PyTorch, so that thousands of aircraft
 step together on one GPU — for reinforcement learning, where a single CPU JSBSim process runs about 1–2.5 k steps/s.
 **The only correctness standard is the real JSBSim 1.3.1**: every module is checked against it, property by property,
 before anything is built on top.
@@ -10,22 +10,23 @@ before anything is built on top.
 - **For**: stepping many F-16s in parallel on one GPU with JSBSim's own numbers — reinforcement learning, Monte-Carlo
   studies, parameter sweeps. Each aircraft takes the four JSBSim commands (aileron, elevator, rudder, throttle) and
   exposes the same properties JSBSim does (`position/h-sl-ft`, `velocities/vc-kts`, …).
-- **Aircraft**: only `f16.xml` with the F100-PW-229 engine is ported and validated. The XML interpreter is generic,
-  but it implements the function, table and flight-control elements that this file uses; another aircraft will
-  stop with `NotImplementedError` (or an assertion) at the first element or engine type that is missing.
-- **In the air only**: no ground reactions, no turbulence, no external or buoyant forces; fixed 60 Hz frame.
+- **Aircraft**: the F-16, and most of the aircraft bundled with JSBSim 1.3.1 (list and status below). The XML
+  interpreter reads whatever aircraft file it is given; an element or engine type that is not ported stops the
+  load with `NotImplementedError` (or an assertion) naming it, never a silent wrong answer.
+- **In the air only**: no ground reactions (a contact's height above the ground is computed, its force is not), no
+  turbulence, no buoyancy (gas cells) and no rotors; fixed 60 Hz frame. External forces and moments (`<external_reactions>`) are ported.
 - It is a simulator core, not an environment: rewards, opponents, observations and training code are up to the caller.
 
 ## Quick start
 
-Needs `torch` (CUDA) and `jsbsim==1.3.1` (for `f16.xml` and the load-time property values). Run from the repository root:
+Needs `torch` (CUDA) and `jsbsim==1.3.1` (for the aircraft files and the load-time property values). Run from the repository root:
 
 ```python
 import torch
 from gpufdm.reset import FDM            # or GraphedFDM: the whole frame as one CUDA graph
 
 n = 4096
-sim = FDM("cuda")
+sim = FDM("cuda")                       # FDM("cuda", aircraft="f15") for any other supported aircraft
 ic = torch.tensor([[0.0, 0.0, 15000.0, 90.0, 340.0]], dtype=torch.float64, device="cuda").repeat(n, 1)
 sim.reset(ic)                           # per aircraft: lat_gc_deg, lon_deg, alt_ft, psi_deg, vc_kts
 cmd = torch.zeros(n, 4, dtype=torch.float64, device="cuda")
@@ -43,7 +44,9 @@ print(sim.P["position/h-sl-ft"][:3], sim.P["velocities/vc-kts"][:3])
   `f16.xml` / `F100-PW-229.xml` and turns `<function>` / `<table>` / FCS components into batched tensor operations,
   so the model numbers come from exactly where JSBSim takes them.
 - **The C++ parts are ported from the 1.3.1 sources** (`ref/jsbsim-1.3.1/`, reference only, not in this repository):
-  standard atmosphere, FGAuxiliary (airspeeds, dynamic pressure, α, β …), FGMassBalance (tanks), FGTurbine,
+  standard atmosphere, FGAuxiliary (airspeeds, dynamic pressure, α, β …), FGMassBalance (tanks), the engines
+  (FGTurbine, FGPiston, FGTurboProp, FGRocket, FGElectric) and thrusters (FGPropeller, FGNozzle, direct),
+  FGPropulsion (feed lists, tank priorities, fuel and oxidizer, steady state), FGExternalReactions,
   FGPropagate / FGAccelerations (equations of motion, integrators, earth model), FGInitialCondition and RunIC.
 - **PyTorch float64**; every state is an `[N]` or `[N, k]` tensor. The whole frame can be captured as one CUDA graph.
 - Other people's GPU ports without a licence are not read, copied or run; only publicly described ideas are used.
@@ -54,7 +57,8 @@ print(sim.P["position/h-sl-ft"][:3], sim.P["velocities/vc-kts"][:3])
 |---|---|---|
 | XML function / table interpreter + aerodynamics | `xmlfn.py`, `aerodynamics.py` | 41 coefficients, body forces and moments (MRC and CG) ≤ 3e-16 |
 | Flight control system | `fcs.py` | 70 properties, 1200 consecutive frames ≤ 6e-16 |
-| Engine + tanks + thrust | `propulsion.py` | including fuel exhaustion and flame-out in 300 s runs; fuel bit for bit |
+| Engines, tanks, thrusters | `propulsion.py`, `piston.py`, `turboprop.py`, `rocket.py`, `electric.py` | turbine, piston + propeller, turboprop, liquid and solid rocket + nozzle, electric; every aircraft below bit for bit (property by property, every frame) |
+| External reactions, contact heights | `external.py`, `ground.py` | bit for bit |
 | Atmosphere | `atmosphere.py` | bit for bit / 1 ulp |
 | Auxiliary (airspeeds, α, β, load factor …) | `auxiliary.py` | bit for bit / a few ulp |
 | Mass and inertia (with fuel burn) | `massbalance.py` | bit for bit |
@@ -63,6 +67,57 @@ print(sim.P["position/h-sl-ft"][:3], sim.P["velocities/vc-kts"][:3])
 | Initial conditions (FGInitialCondition + SetInitialState) | `ic.py` | 281 ICs bit for bit under glibc math (`tests/test_ic.py --glibc`) |
 | RunIC + engine start, masked resets | `reset.py` | every written channel bit for bit under glibc (`tests/test_reset.py --glibc`); closed-loop replay from frame 0 (`golden/replay_fdm.py --fdm gpufdm.reset:FDM`) |
 | Whole frame as one CUDA graph | `graphify.py`, `fdm.GraphedFDM`, `reset.GraphedFDM` | bit for bit with eager execution (`tests/test_graph.py`, `tests/test_reset_graph.py`) |
+
+## Aircraft: which ones, and how they were checked
+
+The standard is the same for every aircraft: real JSBSim 1.3.1 on the CPU against gpufdm on the CPU with glibc
+transcendentals (`tests/libm_glibc.py`), the same initial conditions and random full-range commands, **every property
+JSBSim publishes that gpufdm writes, every frame, compared bit for bit** (`tools/vs_jsbsim.py <aircraft>`). The run stops at
+the first differing bit and names the frame and the property. It also lists the properties JSBSim changes that
+gpufdm does not write at all, so "identical" never hides a missing output.
+
+| Group | Aircraft (bit for bit against JSBSim) |
+|---|---|
+| Turbine engine, direct thrust | 737, 787-8, A320, A4, B747, Concorde, F4N, F80C, MD11, OV10, T37, T38, XB-70, f15, f16, f22, t6texan2 |
+| Piston engine + propeller | c172p, c172r, c182, pa28, J3Cub, Camel, B17, Boeing314, Short_S23, wrightFlyer1903, p51d |
+| Turboprop | L410, DHC6, pc7, pogo-jsbsim |
+| Turbine engine driving a propeller | C130 |
+| Rocket (liquid, solid, thrust vectoring) | x24b, X15, J246 |
+| No engine (gliders, shuttle, bombs) | SGS, sgs126, sgs233, minisgs, Shuttle, ball, mk82 |
+| Electric engine | no bundled aircraft can fly in JSBSim; checked with c172p and f15 edited to use one |
+
+Beyond the aircraft files: `tools/variants.py` builds edited copies (every engine option, propeller mode, table form,
+function form, failure and fuel case it can think of) and `tools/scenarios.txt` lists 130+ runs (long flights of 300 s,
+fuel exhaustion and tank priorities, afterburner on and off, engine start / abort / relight / stall / seize, mixture,
+boost, feathering, reverse, magnetos, vacuum, propellant flameout, refuel, fuel dump …). `tools/run_scenarios.py` runs them all.
+`gpufdm/probe.py` marks each data-dependent branch and `tools/branch_coverage.py` reports which outcome of which branch
+a JSBSim comparison has covered: of the 130 branches, 129 are verified in both directions and 1 is proven unreachable
+(`probe.UNREACHABLE` says why). The last full run: 129 scenarios, 129 identical.
+
+**What does not run, and why** (`python tools/coverage.py --jsbsim` prints it for the installed package):
+
+| Aircraft | Reason |
+|---|---|
+| c310, c172x, global5000 | waypoint / angle flight-control components need GeographicLib's geodesic inverse (not ported yet) |
+| weather-balloon, Submarine_Scout, ZLT-NT | buoyancy: gas cells are not ported |
+| ah1s | rotor: not ported (not planned) |
+| F450 | brushless DC motor and the accelerometer / gyro / magnetometer components: not ported |
+| ballx | needs N-dimensional nested tables: not ported yet |
+| blank | an empty template: JSBSim itself does not load it |
+| fokker50, fokker100, f104, Pterosaur, L17, dr1, paraglider | **cannot be used as a reference**: JSBSim 1.3.1 itself stops at the first frame because the model reads a FlightGear property that does not exist outside FlightGear (`/controls/engines/engine/throttle`, `/sim/model/pushback/position-norm`, `systems/radar/range`, `fcs/flaps-pos-deg` …) or flies off to NaN. gpufdm builds most of them, but nothing proves them, so they are not claimed. |
+
+Engines and thrusters outside this table, and FCS components, XML elements or options the files use that are not ported, stop the
+load by name. `position/distance-from-start-{lat,lon,mag}-mt` (a geodesic distance) is the one property JSBSim changes on every
+aircraft that gpufdm does not write.
+
+**Known limitations**
+
+- Air only, no gas cells, no rotors; GeographicLib and N-D nested tables not ported yet (above).
+- A row whose JSBSim aircraft touches the ground is dropped from the comparison (gpufdm models no ground force).
+- `<mod>` with a divisor below 1 kills JSBSim with SIGFPE (below); the port returns NaN instead.
+- `<fmod>` and cyclic `clipto` on the CPU are not exact beyond |a/b| ≈ 2^52 (torch's vectorised `fmod`, below).
+- The GPU is tolerance-checked, not bit-exact (CUDA's own sin / cos); the CPU with `--glibc` is the proof.
+- Sensors with noise draw from JSBSim's random generator and are not ported.
 
 **Speed.** Two sets of numbers, from two versions of the code; read them as that.
 
