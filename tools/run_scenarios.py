@@ -72,6 +72,10 @@ def main():
     cov = subprocess.run([sys.executable, os.path.join(HERE, "branch_coverage.py")] + ok, capture_output=True, text=True)
     open(os.path.join(out, "coverage.txt"), "w").write(cov.stdout + cov.stderr)
     print(cov.stdout.splitlines()[0] if cov.stdout else cov.stderr[-500:])
+    bad = [ln for ln in lines if ln.split()[1:2] != ["identical"]]
+    if bad:
+        print("NOT IDENTICAL:\n" + "\n".join(bad))
+    sys.exit(1 if bad else 0)
 
 
 if __name__ == "__main__":

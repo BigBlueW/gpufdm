@@ -1,5 +1,7 @@
 # gpufdm — JSBSim 1.3.1, batched on the GPU
 
+[![CI](https://github.com/BigBlueW/gpufdm/actions/workflows/ci.yml/badge.svg)](https://github.com/BigBlueW/gpufdm/actions/workflows/ci.yml)
+
 A port of JSBSim's flight dynamics (version 1.3.1) to batched PyTorch: thousands of aircraft of one type step together on
 one GPU, with the same numbers JSBSim computes. Made for reinforcement learning, Monte-Carlo studies and parameter sweeps,
 where one CPU JSBSim process steps about 1 000 aircraft-frames per second.
@@ -95,6 +97,9 @@ they are **bit for bit identical**. On the GPU, CUDA's own sin / cos differ from
 agree within tolerance rather than bit for bit. To check an aircraft yourself:
 
     python tools/vs_jsbsim.py c172p
+
+GitHub Actions runs these comparisons on every push and pull request (unit tests and six aircraft: F-16, c172p, L410,
+x24b, c310, ball) and every week on every scenario and variant (`.github/workflows/ci.yml`).
 
 ## Known limitations
 

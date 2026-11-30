@@ -145,3 +145,16 @@ data are JSBSim's own outputs; scenarios that need a pilot (a flight controller,
     python tests/test_reset.py --glibc                                                 # CPU, glibc libm: bit for bit
     python golden/replay_fdm.py --fdm gpufdm.reset:FDM --runs '*' --out /tmp/replay    # CUDA: tolerance report
     python tools/bench.py
+
+## Continuous integration
+
+`.github/workflows/ci.yml`, on GitHub's Linux runners (CPU only, glibc; torch 2.11.0 CPU build, numpy 2.5.5, jsbsim 1.3.1):
+
+- **quick** (every push to master, every pull request; about 3 minutes locally): `test_xmlfn_jsbsim`, `test_fcs_components_jsbsim`,
+  `test_kinematic`, `test_rng`, `test_gear_up`, and `tools/vs_jsbsim.py` on f16, c172p, L410, x24b, c310, ball.
+- **full** (weekly and on demand): downloads the JSBSim 1.3.1 sources into `ref/` for `tests/test_geodesic.py`, then
+  `tools/run_scenarios.py` (every scenario and variant; it exits non-zero if any run is not identical). `summary.txt` and
+  `coverage.txt` are kept as the run's artifact.
+- **Not in CI**: tests that read `golden/data/` (not in git: `test_reset`, `test_ic`, `test_propulsion`, `test_closed_loop`, and the
+  module tests built on `tests/goldenpairs.py`), the GPU tests (`test_graph*`, `test_reset_graph`), and `test_npblas`, which
+  reproduces one machine's OpenBLAS FMA order and fails on others (it fails on the laptop it was not written on).

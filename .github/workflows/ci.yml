@@ -1,0 +1,64 @@
+# gpufdm against real JSBSim 1.3.1, on the CPU with glibc's math functions (bit for bit).
+# quick: every push to master and every pull request (a few unit tests and six aircraft, a few minutes).
+# full:  weekly and on demand (the GeographicLib reference and every scenario and variant, a few hours).
+# Not here: tests that need golden/data (not in git) and the GPU tests (hosted runners have no GPU).
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: "0 18 * * 0"     # Sunday 18:00 UTC
+  workflow_dispatch:
+
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==2.5.5 jsbsim==1.3.1
+      - name: Unit tests against JSBSim
+        run: |
+          for t in test_xmlfn_jsbsim test_fcs_components_jsbsim test_kinematic test_rng test_gear_up; do
+            echo "::group::$t"; python tests/$t.py; echo "::endgroup::"
+          done
+      - name: Aircraft against JSBSim (every property, every frame)
+        run: |
+          for a in f16 c172p L410 x24b c310 ball; do
+            echo "::group::$a"; python tools/vs_jsbsim.py $a; echo "::endgroup::"
+          done
+
+  full:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==2.5.5 jsbsim==1.3.1
+      - name: JSBSim 1.3.1 sources (for the GeographicLib reference)
+        run: mkdir -p ref && curl -sL https://github.com/JSBSim-Team/jsbsim/archive/refs/tags/v1.3.1.tar.gz | tar xz -C ref
+      - name: Geodesic against JSBSim's GeographicLib
+        run: python tests/test_geodesic.py
+      - name: Every scenario and variant against JSBSim
+        run: python tools/run_scenarios.py --out scenario_out --jobs 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scenarios
+          path: |
+            scenario_out/summary.txt
+            scenario_out/coverage.txt
