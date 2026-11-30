@@ -199,17 +199,20 @@ class Rocket:
         zero = torch.zeros_like(like)
         if self.table is not None:
             go = ((thr == 1.0) | (self.burn_time > 0.0)) & ~self.starved
-            probe.hit("rocket.solid_burning", go)
+            if probe.ON:
+                probe.hit("rocket.solid_burning", go)
             vac = self.table.get(self.tpe) * (self.thr_var + 1) * (self.isp_var + 1)
             if self.buildup > 0.0:
                 ramp = (self.burn_time <= self.buildup)
-                probe.hit("rocket.solid_buildup", go & ramp)
+                if probe.ON:
+                    probe.hit("rocket.solid_buildup", go & ramp)
                 vac = torch.where(ramp, vac * torch.sin(JM.div(JM.div(self.burn_time, self.buildup) * math.pi, 2.0)), vac)
             self.burn_time = torch.where(go, self.burn_time + dt, self.burn_time)
             self.vac = torch.where(go, vac, zero)
         else:
             bad = (thr < self.min_thr) | self.starved
-            probe.hit("rocket.flameout", bad)
+            if probe.ON:
+                probe.hit("rocket.flameout", bad)
             self.pct = torch.where(bad, zero, thr)
             self.flameout = bad
             self.vac = torch.where(bad, zero, self.isp * self.pfr)

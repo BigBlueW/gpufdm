@@ -394,8 +394,9 @@ class Turbine:
             n1 = torch.where(go, self.idle_n1 + thr * self.n1_f, n1)
             cutoff = torch.where(go, torch.zeros_like(cutoff), torch.where(leave, torch.ones_like(cutoff), cutoff))
             phase = torch.where(go, RUN, torch.where(leave, OFF, phase))
-            probe.hit("turbine.trim_to_run", go)
-            probe.hit("turbine.trim_to_off", leave & ~go)
+            if probe.ON:
+                probe.hit("turbine.trim_to_run", go)
+                probe.hit("turbine.trim_to_off", leave & ~go)
         phase = torch.where(~running & cutoff & starter & (phase == OFF), SPINUP, phase)
         phase = torch.where((starter | (qbar > 30.0)) & ~running & ~cutoff & (n2 > 15.0), START, phase)
         phase = torch.where(cutoff & (phase != SPINUP), OFF, phase)
@@ -404,20 +405,24 @@ class Turbine:
         phase = torch.where(self.starved, OFF, phase)
         phase = torch.where(self.stalled, STALL, phase)
         phase = torch.where(self.seized, SEIZE, phase)
-        probe.hit("turbine.phase_off", phase == OFF)
-        probe.hit("turbine.phase_run", phase == RUN)
-        probe.hit("turbine.phase_spinup", phase == SPINUP)
-        probe.hit("turbine.phase_start", phase == START)
-        probe.hit("turbine.phase_stall", phase == STALL)
-        probe.hit("turbine.phase_seize", phase == SEIZE)
-        probe.hit("turbine.phase_trim", phase == TRIM)
-        probe.hit("turbine.starved", self.starved)
+        if probe.ON:
+            probe.hit("turbine.phase_off", phase == OFF)
+            probe.hit("turbine.phase_run", phase == RUN)
+            probe.hit("turbine.phase_spinup", phase == SPINUP)
+            probe.hit("turbine.phase_start", phase == START)
+            probe.hit("turbine.phase_stall", phase == STALL)
+            probe.hit("turbine.phase_seize", phase == SEIZE)
+            probe.hit("turbine.phase_trim", phase == TRIM)
+            probe.hit("turbine.starved", self.starved)
         if self.disable_windmill:
-            probe.hit("turbine.cfg_disable_windmill")
+            if probe.ON:
+                probe.hit("turbine.cfg_disable_windmill")
         if self.tsfc_fn is not None:
-            probe.hit("turbine.cfg_tsfc_function")
+            if probe.ON:
+                probe.hit("turbine.cfg_tsfc_function")
         if any(k in self.fn for k in ("N1SpoolUp", "N1SpoolDown", "N2SpoolUp", "N2SpoolDown")):
-            probe.hit("turbine.cfg_spool_functions")
+            if probe.ON:
+                probe.hit("turbine.cfg_spool_functions")
 
         z = torch.zeros_like(qbar)
         ff = self.ff
@@ -443,23 +448,27 @@ class Turbine:
         r_ctsfc = torch.where(dry, c_tsfc, self.ctsfc)
         ff_seek = _seek(ff, r_thrust * c_tsfc, 1000.0, 10000.0, dt)
         ff_dry = torch.clamp(ff_seek, min=self.idle_ff)
-        probe.hit("turbine.run_dry", (phase == RUN) & dry)
-        probe.hit("turbine.run_ff_idle_clamp", (phase == RUN) & dry & (ff_seek < self.idle_ff))
+        if probe.ON:
+            probe.hit("turbine.run_dry", (phase == RUN) & dry)
+            probe.hit("turbine.run_ff_idle_clamp", (phase == RUN) & dry & (ff_seek < self.idle_ff))
         r_ff = torch.where(dry, ff_dry, ff)
         r_thrust = torch.where(dry, r_thrust * (1.0 - self.bleed), r_thrust)
         r_aug = self.aug
         if self.augmethod == 1:
             r_aug = (thr > 0.99) & (r_n2 > 97.0)
-            probe.hit("turbine.augmethod1_on", (phase == RUN) & r_aug)
+            if probe.ON:
+                probe.hit("turbine.augmethod1_on", (phase == RUN) & r_aug)
         if self.augmented == 1 and self.augmethod < 2:
             ab = r_aug
-            probe.hit("turbine.augmented_maxthrust", (phase == RUN) & ab)
+            if probe.ON:
+                probe.hit("turbine.augmented_maxthrust", (phase == RUN) & ab)
             t_ab = maxlook * self.max
             r_thrust = torch.where(ab, t_ab, r_thrust)
             r_ff = torch.where(ab, _seek(r_ff, t_ab * self._atsfc(P, qbar), 5000.0, 10000.0, dt), r_ff)
         if self.augmethod == 2:
             on = aug_cmd > 0.0
-            probe.hit("turbine.augmethod2_on", (phase == RUN) & on)
+            if probe.ON:
+                probe.hit("turbine.augmethod2_on", (phase == RUN) & on)
             tdiff = (self.max * maxlook) - r_thrust
             t_ab = r_thrust + tdiff * torch.clamp(aug_cmd, max=1.0)
             r_ff = torch.where(on, _seek(r_ff, t_ab * self._atsfc(P, qbar), 5000.0, 10000.0, dt), r_ff)
@@ -474,8 +483,9 @@ class Turbine:
             r_thrust = torch.where(inj_on & within, r_thrust * look, r_thrust)
             r_water = torch.where(inj_on, torch.where(within, 1.0 - (timer / self.inj_time), z), self.inj_water)
             r_injection = torch.where(inj_on & ~within, torch.zeros_like(self.injection), self.injection)
-            probe.hit("turbine.injection_on", (phase == RUN) & inj_on)
-            probe.hit("turbine.injection_expired", (phase == RUN) & inj_on & ~within)
+            if probe.ON:
+                probe.hit("turbine.injection_on", (phase == RUN) & inj_on)
+                probe.hit("turbine.injection_expired", (phase == RUN) & inj_on & ~within)
         r_phase = torch.where(cutoff | self.starved, OFF, RUN)
 
         # ---- tpOff
@@ -502,20 +512,23 @@ class Turbine:
         st_phase = torch.where(~can, OFF, torch.where(below, torch.where(abort, OFF, START), RUN))
         st_running = can & ~below
         st_starter = torch.where(~can | ~below, torch.zeros_like(starter), starter)
-        probe.hit("turbine.start_spooling", (phase == START) & can & below)
-        probe.hit("turbine.start_to_run", (phase == START) & can & ~below)
-        probe.hit("turbine.start_abort", (phase == START) & abort)
-        probe.hit("turbine.start_no_n2", (phase == START) & ~can)
-        probe.hit("turbine.spinup_to_off", (phase == SPINUP) & ~starter)
+        if probe.ON:
+            probe.hit("turbine.start_spooling", (phase == START) & can & below)
+            probe.hit("turbine.start_to_run", (phase == START) & can & ~below)
+            probe.hit("turbine.start_abort", (phase == START) & abort)
+            probe.hit("turbine.start_no_n2", (phase == START) & ~can)
+            probe.hit("turbine.spinup_to_off", (phase == SPINUP) & ~starter)
         # unreachable (kept for fidelity): FGTurbine.cpp Run() 268-269 only run for phase == tpRun, and lines 150/152 of
         # Calculate() already turned Cutoff and Starved into tpOff (see probe.UNREACHABLE)
-        probe.hit("turbine.run_to_off", (phase == RUN) & (cutoff | self.starved))
+        if probe.ON:
+            probe.hit("turbine.run_to_off", (phase == RUN) & (cutoff | self.starved))
 
         # ---- tpStall
         sl_n1 = _seek(n1, JM.div(qbar, 10.0), 0.0, JM.div(n1, 10.0), dt)
         sl_n2 = _seek(n2, JM.div(qbar, 15.0), 0.0, JM.div(n2, 10.0), dt)
         clear = thr < 0.01
-        probe.hit("turbine.stall_cleared", (phase == STALL) & clear)
+        if probe.ON:
+            probe.hit("turbine.stall_cleared", (phase == STALL) & clear)
 
         # ---- tpSeize
         sz_n1 = _seek(n1, JM.div(qbar, 20.0), 0.0, JM.div(n1, 15.0), dt)
@@ -759,11 +772,13 @@ class Propulsion:
         sel = [h & (pri[k] == cur) for h, k in zip(has, feed)]
         count = sum(s.to(torch.long) for s in sel)
         if kind == "FUEL":
-            probe.hit("tanks.lower_priority_level", (cur > 1) & (count > 0))
-            probe.hit("tanks.engine_starved", count == 0)
+            if probe.ON:
+                probe.hit("tanks.lower_priority_level", (cur > 1) & (count > 0))
+                probe.hit("tanks.engine_starved", count == 0)
         else:
-            probe.hit("tanks.oxidizer_lower_priority_level", (cur > 1) & (count > 0))
-            probe.hit("tanks.oxidizer_none", count == 0)
+            if probe.ON:
+                probe.hit("tanks.oxidizer_lower_priority_level", (cur > 1) & (count > 0))
+                probe.hit("tanks.oxidizer_none", count == 0)
         return sel, count
 
     def _starved(self, P, i):
@@ -783,7 +798,8 @@ class Propulsion:
                 for k in ox_tanks:
                     has_ox = has_ox | (pri[k] != 0)
                 ox_starved = ~((ocount > 0) & (fcount > 0))
-                probe.hit("tanks.oxidizer_starved", has_ox & ox_starved & ~starved)
+                if probe.ON:
+                    probe.hit("tanks.oxidizer_starved", has_ox & ox_starved & ~starved)
                 starved = starved | (has_ox & ox_starved)
         return starved, fsel, fcount, osel, ocount
 
@@ -820,7 +836,8 @@ class Propulsion:
         """FGTank::Drain on the rows in `go`."""
         un = self.tanks[k].unusable
         drained = torch.where(cur - per >= un, cur - per, torch.where(cur > un, torch.full_like(cur, un), cur))
-        probe.hit("tanks.drained_to_unusable", go & (cur - per < un))
+        if probe.ON:
+            probe.hit("tanks.drained_to_unusable", go & (cur - per < un))
         return torch.where(go, drained, cur)
 
     # -------------------------------------------------------------- FGPropulsion::Run
@@ -890,8 +907,9 @@ class Propulsion:
                 c = c.clone()
                 c[:, t.i] = torch.where(flow < 0.0, drained, filled)
                 drained_last[:, t.i] = flow < 0.0
-                probe.hit("tanks.external_drain", flow < 0.0)
-                probe.hit("tanks.external_fill", flow > 0.0)
+                if probe.ON:
+                    probe.hit("tanks.external_drain", flow < 0.0)
+                    probe.hit("tanks.external_fill", flow > 0.0)
         self.contents = c
         total, total_ox = 0.0, 0.0
         for t in self.tanks:
@@ -906,8 +924,9 @@ class Propulsion:
             notfull = pct < 99.99
             fill = (self.refuel_rate / 60.0 * dt) / torch.clamp(notfull.sum(1), min=1).to(torch.float64)
             filled = torch.minimum(c + fill[:, None], cap.expand_as(c))
-            probe.hit("tanks.refuel", self.refuel[:, None] & notfull)
-            probe.hit("tanks.refuel_capped", self.refuel[:, None] & notfull & (c + fill[:, None] > cap))
+            if probe.ON:
+                probe.hit("tanks.refuel", self.refuel[:, None] & notfull)
+                probe.hit("tanks.refuel_capped", self.refuel[:, None] & notfull & (c + fill[:, None] > cap))
             c = torch.where(self.refuel[:, None] & notfull, filled, c)
             drained_last = drained_last & ~(self.refuel[:, None] & notfull)
             self.contents = c
@@ -919,7 +938,8 @@ class Propulsion:
             per = (self.dump_rate / 60.0 * dt / torch.clamp(n, min=1).to(torch.float64))[:, None]
             drained = torch.where(c - per >= un, c - per, torch.where(c > un, un.expand_as(c), c))
             go = self.dump[:, None] & above & (n[:, None] > 0)
-            probe.hit("tanks.dump", go)
+            if probe.ON:
+                probe.hit("tanks.dump", go)
             c = torch.where(go, drained, c)
             drained_last = drained_last | go
             self.contents = c

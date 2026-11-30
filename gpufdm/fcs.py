@@ -325,10 +325,12 @@ class Component:
             return out
         vmin, vmax = _like(self.clip[0](P), out), _like(self.clip[1](P), out)
         rng = vmax - vmin
-        probe.hit("fcs.clip_low", out < vmin)
-        probe.hit("fcs.clip_high", out > vmax)
+        if probe.ON:
+            probe.hit("fcs.clip_low", out < vmin)
+            probe.hit("fcs.clip_high", out > vmax)
         if self.cyclic:
-            probe.hit("fcs.clip_cyclic")
+            if probe.ON:
+                probe.hit("fcs.clip_cyclic")
             v = out - vmin
             cyc = torch.fmod(v, torch.where(rng != 0.0, rng, torch.ones_like(rng))) + vmin
             cyc = torch.where(cyc < vmin, cyc + rng, cyc)
@@ -339,7 +341,8 @@ class Component:
 
     def _delay(self, out):
         """FGFCSComponent::Delay: store, advance the index (wrapping at delay), read the oldest."""
-        probe.hit("fcs.delay")
+        if probe.ON:
+            probe.hit("fcs.delay")
         rows = torch.arange(out.shape[0], device=out.device)
         buf = self.d_buf.clone()
         buf[rows, self.d_index] = out
@@ -356,7 +359,8 @@ class Component:
         t = self.type
         dt = self.dt
         if probe.ON:
-            probe.hit("fcs.type:" + t)
+            if probe.ON:
+                probe.hit("fcs.type:" + t)
         if t == "pure_gain":
             out = self.gain(P) * self.inputs[0](P)
         elif t == "scheduled_gain":
@@ -391,7 +395,8 @@ class Component:
                 out = torch.where(c, _like(val(P), like), out)
                 decided = decided | c
             out = torch.where(decided, out, default)
-            probe.hit("fcs.switch_test_passed", decided)
+            if probe.ON:
+                probe.hit("fcs.switch_test_passed", decided)
             if self.delay:
                 out = self._delay(out)
         elif t == "kinematic":
@@ -407,7 +412,8 @@ class Component:
         elif t == "deadband":
             x = self.inputs[0](P)
             half = 0.5 * _like(self.width(P), x)
-            probe.hit("fcs.deadband_inside", x.abs() <= half)
+            if probe.ON:
+                probe.hit("fcs.deadband_inside", x.abs() <= half)
             out = torch.where(x < -half, (x + half) * self.db_gain,
                               torch.where(x > half, (x - half) * self.db_gain, torch.zeros_like(x)))
         elif t == "actuator":
@@ -458,7 +464,8 @@ class Component:
         # FGFilter::Run: the first run (Initialize) does not read the input: every history := Output := Input,
         # the member, which is still 0 (constructor / ResetPastStates)
         init = self.f_init
-        probe.hit("fcs.filter_first_run", init)
+        if probe.ON:
+            probe.hit("fcs.filter_first_run", init)
         x = torch.where(init, self.f_input, x_new)
         y = torch.where(init, self.f_input, y)
         self.f_out2 = torch.where(init, y, self.f_out1)
@@ -490,7 +497,8 @@ class Component:
             if self.rate_decr is not None:
                 r = -_like(self.rate_decr(P), x)
                 lim = torch.where(delta < dt * r, self.a_rate + r * dt, lim)
-            probe.hit("fcs.actuator_rate_limited", init & (lim != out))
+            if probe.ON:
+                probe.hit("fcs.actuator_rate_limited", init & (lim != out))
             out = torch.where(init, lim, out)
             self.a_rate = out
         if self.deadband_width != 0.0:
@@ -501,7 +509,8 @@ class Component:
             up = torch.maximum(prev, out - 0.5 * self.hysteresis_width)
             dn = torch.minimum(prev, out + 0.5 * self.hysteresis_width)
             hy = torch.where(out > prev, up, torch.where(out < prev, dn, out))
-            probe.hit("fcs.actuator_hysteresis_hold", init & (hy != out))
+            if probe.ON:
+                probe.hit("fcs.actuator_hysteresis_hold", init & (hy != out))
             out = torch.where(init, hy, out)
             self.a_hyst = out
         if self.bias != 0.0:
@@ -529,7 +538,8 @@ class Component:
         if self.delay:
             out = self._delay(out)
         if self.bits != 0:
-            probe.hit("fcs.sensor_quantize_clamped", (out < self.q_min) | (out > self.q_max))
+            if probe.ON:
+                probe.hit("fcs.sensor_quantize_clamped", (out < self.q_min) | (out > self.q_max))
             out = torch.clamp(out, min=self.q_min)
             out = torch.where(out > self.q_max, torch.full_like(out, self.q_max), out)
             q = torch.trunc((out - self.q_min) / self.granularity)     # (int)(portion / granularity)
@@ -547,7 +557,8 @@ class Component:
                 if self.exclusive:
                     apply = apply & ~done
                 done = done | apply
-            probe.hit("fcs.distributor_case_applied", apply)
+            if probe.ON:
+                probe.hit("fcs.distributor_case_applied", apply)
             for p, val in pairs:
                 v = _like(val(P), like)
                 P[p] = torch.where(apply, v, P[p]) if p in P else torch.where(apply, v, torch.zeros_like(v))
@@ -568,8 +579,9 @@ class Component:
         else:
             d = torch.zeros_like(x)
         d = torch.where(integrate, d, torch.zeros_like(d))
-        probe.hit("fcs.pid_integrating", integrate)
-        probe.hit("fcs.pid_reset", test < 0.0)
+        if probe.ON:
+            probe.hit("fcs.pid_integrating", integrate)
+            probe.hit("fcs.pid_reset", test < 0.0)
         self.i_total = torch.where(test < 0.0, torch.zeros_like(x), self.i_total)
         self.i_total = self.i_total + self.ki(P) * dt * d
         kp, kd = self.kp(P), self.kd(P)
@@ -582,26 +594,73 @@ class Component:
         return _like(out, x)
 
     def _kinematic(self, P, dt):
-        det, tim = self.detents, self.times
+        """FGKinemat::Run. The C++ loops `while (dt0 > 0)`: each pass moves the output across one detent interval or
+        uses up the time step; a batch cannot loop on data, so a fixed number of masked passes runs. A pass either
+        finishes the row (time step used up, instant interval, output reached the input) or moves the output to the
+        end of the interval it is in, so (number of intervals) passes always suffice and any more are no-ops;
+        tests/test_kinematic.py compares this against the plain port with 3 + len(detents) passes, bit for bit.
+        Everything that depends only on the detents (rates, interval tables) is computed once at load."""
+        det = self.detents
         x = self.inputs[0](P)
         if self.scale:
             x = x * det[-1]
         # FGKinemat starts from the value currently in its output property (which another component may have written)
         start_prop = self.outputs[0] if self.outputs else self.name
-        out = P[start_prop].clone() if start_prop in P else torch.zeros_like(x)
+        out = P[start_prop] if start_prop in P else torch.zeros_like(x)
         x = torch.clamp(x, det[0], det[-1])
+        if not dt > 0.0:
+            return out.clone()
+        if len(det) > 2 and any(det[i] > det[i + 1] for i in range(len(det) - 1)):
+            return self._kinematic_ref(P, dt, x, out)           # detents not ascending: no searchsorted
+        k = self._kin_consts(x.device)
+        if len(det) == 2:
+            # one interval [det0, det1] and x already inside it: this_in is x, the rate a constant
+            active = ~_equal_to_roundoff(x, out)
+            if k["instant"][1]:
+                new_out = x
+            else:
+                this_dt = (x - out).abs() / k["rate1"]
+                partial = this_dt > dt
+                step = dt * k["rate"][1]
+                new_out = torch.where(partial, torch.where(out < x, out + step, out - step), x)
+            if probe.ON:
+                probe.hit("fcs.kinematic_moving", active)
+                probe.hit("fcs.kinematic_partial_step", torch.zeros_like(active) if k["instant"][1] else active & partial)
+            return torch.where(active, new_out, out)
+        up = out < x                         # the direction never changes inside one call
         dt0 = torch.full_like(x, dt)
-        dev_tabs = self._tabs.get(x.device)
-        if dev_tabs is None:
-            dev_tabs = self._tabs[x.device] = (torch.as_tensor(det, dtype=DT, device=x.device),
-                                               torch.as_tensor(tim, dtype=DT, device=x.device))
-        det_t, tim_t = dev_tabs
-        # a fixed number of masked passes (no data-dependent early exit → no host sync, CUDA-graph safe);
-        # each pass finishes one detent interval or the time step, so len(det) + 1 passes always suffice
-        for _ in range(len(det) + 1):
+        for p in range(len(det) - 1):
+            active = ~_equal_to_roundoff(x, out)
+            if p:
+                active = active & (dt0 > 0.0)
+            # ind: first detent index (>= 1) whose interval contains the output, scanning as FGKinemat does:
+            # 1 + #{j >= 1 : det[j] <= out} going up, #{det[j] < out} going down (detents ascend)
+            ind = 1 + torch.where(x < out, torch.searchsorted(k["tail"], out), torch.searchsorted(k["tail"], out, right=True))
+            ind = torch.where(out != out, 1, ind.clamp(1, len(det) - 1))      # a NaN output compares false: ind = 1
+            g = k["tab"][ind]                # d_lo, d_hi, rate, instant
+            d_lo, d_hi, rate, instant = g[:, 0], g[:, 1], g[:, 2], g[:, 3] != 0.0
+            this_in = torch.minimum(torch.maximum(x, d_lo), d_hi)
+            this_dt = ((this_in - out) / rate).abs()
+            partial = dt0 < this_dt
+            stepped = torch.where(up, out + dt0 * rate, out - dt0 * rate)
+            new_out = torch.where(instant, x, torch.where(partial, stepped, this_in))
+            new_dt0 = torch.where(instant, torch.zeros_like(dt0), dt0 - torch.where(partial, dt0, this_dt))
+            if probe.ON:
+                probe.hit("fcs.kinematic_moving", active)
+                probe.hit("fcs.kinematic_partial_step", active & partial & ~instant)
+            out = torch.where(active, new_out, out)
+            dt0 = new_dt0
+        return out
+
+    def _kinematic_ref(self, P, dt, x, out, passes=None):
+        """The plain port of FGKinemat::Run's loop: len(detents) + 1 masked passes, a linear scan for the interval.
+        The reference for tests/test_kinematic.py and the fallback for detents that are not ascending."""
+        det, tim = self.detents, self.times
+        out = out.clone()
+        dt0 = torch.full_like(x, dt)
+        det_t, tim_t = torch.as_tensor(det, dtype=DT, device=x.device), torch.as_tensor(tim, dtype=DT, device=x.device)
+        for _ in range(len(det) + 1 if passes is None else passes):
             active = (dt0 > 0.0) & ~_equal_to_roundoff(x, out)
-            # ind: first detent index (>= 1) whose interval contains the output, scanning as FGKinemat does
-            # (detents ascend, so the scan condition is monotone in j: ind = 1 + #{j >= 1 : cond(j)})
             going_down = x < out
             ind = torch.ones_like(x, dtype=torch.long)
             for j in range(1, len(det)):
@@ -619,11 +678,28 @@ class Component:
             stepped = torch.where(out < x, out + dt0 * rate, out - dt0 * rate)
             new_out = torch.where(instant, x, torch.where(partial, stepped, this_in))
             new_dt0 = torch.where(instant, torch.zeros_like(dt0), dt0 - torch.where(partial, dt0, this_dt))
-            probe.hit("fcs.kinematic_moving", active)
-            probe.hit("fcs.kinematic_partial_step", active & partial & ~instant)
             out = torch.where(active, new_out, out)
             dt0 = torch.where(active, new_dt0, dt0)
         return out
+
+    def _kin_consts(self, dev):
+        k = self._tabs.get(dev)
+        if k is None:
+            det, tim = self.detents, self.times
+            rows, instant, rate = [], [], []
+            for j in range(len(det)):                        # indexed by ind (0 is never used: same as 1)
+                i = max(j, 1)
+                inst = tim[i] <= 0.0
+                r = (det[i] - det[i - 1]) / (1.0 if inst else tim[i])
+                instant.append(inst)
+                rate.append(r)
+                rows.append([det[i - 1], det[i], r, 1.0 if inst else 0.0])
+            k = self._tabs[dev] = {
+                "tab": torch.as_tensor(rows, dtype=DT, device=dev),
+                "tail": torch.as_tensor(det[1:], dtype=DT, device=dev),
+                "rate1": torch.as_tensor([rate[1]], dtype=DT, device=dev),   # tensor divisor: one IEEE division on CUDA
+                "rate": rate, "instant": instant}
+        return k
 
 
 def _like_of(P):
@@ -669,7 +745,8 @@ class Channel:
             for c in self.components:
                 c.run(P)
             return
-        probe.hit("fcs.channel_skipped", ~on)
+        if probe.ON:
+            probe.hit("fcs.channel_skipped", ~on)
         # masked: run everything, keep the old property values and states where the channel does not execute
         keys = self.writes()
         old_p = {k: P[k] for k in keys if k in P}

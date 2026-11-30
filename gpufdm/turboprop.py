@@ -217,8 +217,9 @@ class TurboProp:
         th.reversed = self.reversed
         th.reverse_coef = torch.where(self.reversed, thr, zero)
         beta = self.reversed & (thr < self.beta_end)
-        probe.hit("turboprop.beta_range", beta)
-        probe.hit("turboprop.reverse_power", self.reversed & ~(thr < self.beta_end))
+        if probe.ON:
+            probe.hit("turboprop.beta_range", beta)
+            probe.hit("turboprop.reverse_power", self.reversed & ~(thr < self.beta_end))
         thr = torch.where(self.reversed, torch.where(thr < self.beta_end, zero,
                                                      JM.div(thr - self.beta_end, 1 - self.beta_end) * self.reverse_max),
                           thr)
@@ -231,8 +232,9 @@ class TurboProp:
             trim = phase == TRIM
             go = trim & running & ~self.starved
             stop = trim & ~go
-            probe.hit("turboprop.trim_run", go)
-            probe.hit("turboprop.trim_off", stop)
+            if probe.ON:
+                probe.hit("turboprop.trim_run", go)
+                probe.hit("turboprop.trim_off", stop)
             phase = torch.where(go, RUN, torch.where(stop, OFF, phase))
             n1 = torch.where(go, self.idle_n1, n1)
             oil = torch.where(go, 366.0, torch.where(stop, tat + 273.15, oil))
@@ -240,11 +242,13 @@ class TurboProp:
             itt = torch.where(stop, tat, itt)
             et = torch.where(stop, tat, et)
         spin = ~running & starter & (phase == OFF)
-        probe.hit("turboprop.spinup_begin", spin)
+        if probe.ON:
+            probe.hit("turboprop.spinup_begin", spin)
         phase = torch.where(spin, SPINUP, phase)
         start_time = torch.where(spin & (start_time < 0), 0.0, start_time)
         st_start = ~running & ~cutoff & (n1 > 15.0)
-        probe.hit("turboprop.start_phase", st_start)
+        if probe.ON:
+            probe.hit("turboprop.start_phase", st_start)
         phase = torch.where(st_start, START, phase)
         start_time = torch.where(st_start, -1.0, start_time)
         phase = torch.where(cutoff & (phase != SPINUP), OFF, phase)
@@ -259,8 +263,9 @@ class TurboProp:
             up_ok = thr >= old
             c1 = over & up_ok
             c2 = ~c1 & ielu & up_ok
-            probe.hit("turboprop.ielu_down", c1)
-            probe.hit("turboprop.ielu_up", c2)
+            if probe.ON:
+                probe.hit("turboprop.ielu_down", c1)
+                probe.hit("turboprop.ielu_up", c2)
             thr = torch.where(c1, old - 0.1 * dt, torch.where(c2, old + 0.05 * dt, thr))
             ielu = c1 | c2
             old = thr
@@ -306,14 +311,16 @@ class TurboProp:
         hp_s = power_at(n1_s)
         st_s = torch.where(start_time >= 0, start_time + dt, start_time)
         timeout = (st_s > self.max_starting_time) & (self.max_starting_time > 0)
-        probe.hit("turboprop.spinup_timeout", m_spin & timeout)
+        if probe.ON:
+            probe.hit("turboprop.spinup_timeout", m_spin & timeout)
         # Start
         ok = (n1 > 15.0) & ~self.starved
         low = ok & (n1 < self.idle_n1)
         done = ok & ~(n1 < self.idle_n1)
-        probe.hit("turboprop.start_low", m_start & low)
-        probe.hit("turboprop.start_done", m_start & done)
-        probe.hit("turboprop.start_fail", m_start & ~ok)
+        if probe.ON:
+            probe.hit("turboprop.start_low", m_start & low)
+            probe.hit("turboprop.start_done", m_start & done)
+            probe.hit("turboprop.start_fail", m_start & ~ok)
         n1_t = _expseek(n1, self.idle_n1 * 1.1, d * 4, d * 2.4, dt)
         hp_t = power_at(n1)                                          # the table sees the N1 before the seek
         ce_t = self.t_ce.get(n1_t)

@@ -223,8 +223,9 @@ class Propeller:
             pitch = self.pitch
             pitch = torch.where(gov & (rpm > 200.0), pitch - d_rpm * dt, pitch)
             lo, hi = pitch < self.min_pitch, pitch > self.max_pitch
-            probe.hit("prop.pitch_min", gov & lo)
-            probe.hit("prop.pitch_max", gov & ~lo & hi)
+            if probe.ON:
+                probe.hit("prop.pitch_min", gov & lo)
+                probe.hit("prop.pitch_max", gov & ~lo & hi)
             pitch = torch.where(gov, torch.where(lo, self.min_pitch, torch.where(hi, self.max_pitch, pitch)), pitch)
             if self.reversed is not None:
                 # reversed propeller: pitch follows the throttle lever (beta range), limited when RPM exceeds the maximum
@@ -234,14 +235,16 @@ class Propeller:
                 p2 = pr + JM.div(self.max_rpm - rpm, 50.0)
                 p2 = torch.where(p2 < self.reverse_pitch, self.reverse_pitch,
                                  torch.where(p2 > self.max_pitch, self.max_pitch, p2))
-                probe.hit("prop.reversed", rv)
-                probe.hit("prop.reversed_overspeed", rv & over)
+                if probe.ON:
+                    probe.hit("prop.reversed", rv)
+                    probe.hit("prop.reversed_overspeed", rv & over)
                 pitch = torch.where(rv, torch.where(over, p2, pr), pitch)
             pitch = torch.where(const & feathered, pitch + JM.div(self.max_pitch - pitch, 300.0), pitch)
-            probe.hit("prop.governor_active", gov & (rpm > 200.0))
-            probe.hit("prop.governor_low_rpm", gov & ~(rpm > 200.0))
-            probe.hit("prop.feathered", const & feathered)
-            probe.hit("prop.manual_pitch", ~const)
+            if probe.ON:
+                probe.hit("prop.governor_active", gov & (rpm > 200.0))
+                probe.hit("prop.governor_low_rpm", gov & ~(rpm > 200.0))
+                probe.hit("prop.feathered", const & feathered)
+                probe.hit("prop.manual_pitch", ~const)
             self.pitch = pitch
             cpreq = self.c_power.get(self.J, self.pitch)
         cpreq = cpreq * self.cp_factor
@@ -282,7 +285,8 @@ class Propeller:
         vtip = rps * self.diameter * math.pi
         self.tip_mach = torch.sqrt(vtip * vtip + vel * vel) / P["atmosphere/a-fps"]
         spin = rps > 0.01
-        probe.hit("prop.rps_low", ~spin)
+        if probe.ON:
+            probe.hit("prop.rps_low", ~spin)
         self.J = torch.where(spin, vel / (self.diameter * torch.where(spin, rps, torch.ones_like(rps))),
                              JM.div(vel, self.diameter))
         power_avail = power - self.power_required(P, dt)
@@ -294,14 +298,16 @@ class Propeller:
         thrust = ct * rps * rps * self.d4 * rho
         vel2sum = vel * torch.abs(vel) + (2.0 * thrust) / (rho * self.area)
         pos = vel2sum > 0.0
-        probe.hit("prop.vel2sum_positive", pos)
+        if probe.ON:
+            probe.hit("prop.vel2sum_positive", pos)
         one = torch.ones_like(vel2sum)
         self.vinduced = torch.where(pos, 0.5 * (-vel + torch.sqrt(torch.where(pos, vel2sum, one))),
                                     0.5 * (-vel - torch.sqrt(torch.where(pos, one, -vel2sum))))
         if self.p_factor > 0.0001:
             tv = torch.sqrt(lv[1] * lv[1] + lv[2] * lv[2])
             move = tv > 0.0001
-            probe.hit("prop.pfactor_shift", move)
+            if probe.ON:
+                probe.hit("prop.pfactor_shift", move)
             angle = torch.atan2(tv, vel + self.vinduced)
             factor = (self.sense * self.p_factor * angle) / torch.where(move, tv, one)
             self.act_y = torch.where(move, self.loc[1] + factor * lv[2], self.act_y)
@@ -311,10 +317,12 @@ class Propeller:
         self.tq = (-self.sense * power) / torch.where(omega > 0.01, omega, 0.01)     # std::max(0.01, omega): NaN -> 0.01
         vh = [self.ixx * omega * self.sense * self.sense_multiplier, torch.zeros_like(like), torch.zeros_like(like)]
         spinning = omega > 0.01
-        probe.hit("prop.omega_low", ~spinning)
+        if probe.ON:
+            probe.hit("prop.omega_low", ~spinning)
         excess = torch.where(spinning, power_avail / torch.where(spinning, omega, one), power_avail)
         rpm = (rps + JM.div(JM.div(excess, self.ixx), 2.0 * math.pi) * dt) * 60.0
-        probe.hit("prop.rpm_negative", rpm < 0.0)
+        if probe.ON:
+            probe.hit("prop.rpm_negative", rpm < 0.0)
         self.rpm = torch.where(rpm < 0.0, 0.0, rpm)
         pqri = [P["velocities/pi-rad_sec"], P["velocities/qi-rad_sec"], P["velocities/ri-rad_sec"]]
         z = torch.zeros_like(like)
@@ -670,9 +678,10 @@ class Piston:
         cranking = self.starter
         can = spark & fuel
         low = rpm < self.idle08
-        probe.hit("piston.running_stop", self.running & ~(can & ~low))
-        probe.hit("piston.running_stop_rpm", self.running & can & low)
-        probe.hit("piston.start_windmill", ~self.running & can & (rpm > self.idle08))
+        if probe.ON:
+            probe.hit("piston.running_stop", self.running & ~(can & ~low))
+            probe.hit("piston.running_stop_rpm", self.running & can & low)
+            probe.hit("piston.start_windmill", ~self.running & can & (rpm > self.idle08))
         running = torch.where(self.running, can & ~low, can & (rpm > self.idle08))
 
         # ---- doBoostControl
@@ -683,10 +692,12 @@ class Piston:
             else:
                 hyst = self.switch_hyst
                 up = (bs < self.n_boost - 1) & (p_amb < self.switch_p[bs.clamp(max=MAX_BOOST_SPEEDS - 1)] - hyst)
-                probe.hit("piston.boost_up", up)
+                if probe.ON:
+                    probe.hit("piston.boost_up", up)
                 bs = torch.where(up, bs + 1, bs)
                 down = (bs > 0) & (p_amb > self.switch_p[(bs - 1).clamp(min=0)] + hyst)
-                probe.hit("piston.boost_down", down)
+                if probe.ON:
+                    probe.hit("piston.boost_down", down)
                 bs = torch.where(down, bs - 1, bs)
         self.boost_speed = bs
 
@@ -708,7 +719,8 @@ class Piston:
             map_pa = tmap * bf
             if not self.boost_override:
                 cap = torch.where(top, self.takeoff_map[bs], self.rated_map[bs])
-                probe.hit("piston.boost_clip", map_pa > cap)
+                if probe.ON:
+                    probe.hit("piston.boost_clip", map_pa > cap)
                 map_pa = torch.where(map_pa > cap, cap, map_pa)
         else:
             map_pa = tmap
@@ -727,9 +739,11 @@ class Piston:
         # ---- doAirFlow
         gamma = 1.3
         small = map_pa < 1.0
-        probe.hit("piston.map_below_1pa", small)
+        if probe.ON:
+            probe.hit("piston.map_below_1pa", small)
         mratio = torch.where(small, self.cr, p_amb / torch.where(small, one, map_pa))
-        probe.hit("piston.mratio_clipped", mratio > self.cr)
+        if probe.ON:
+            probe.hit("piston.mratio_clipped", mratio > self.cr)
         mratio = torch.where(mratio > self.cr, self.cr, mratio)
         vex = ((gamma - 1) / gamma) + JM.div(self.cr - mratio, gamma * (self.cr - 1))
         rho_air = p_amb / (R_AIR * t_amb)
@@ -741,7 +755,8 @@ class Piston:
         eq = (1.3 * mix) * 101325.0 / p_amb
         m_dot_fuel = JM.div(m_dot_air * eq, 14.7)
         ff = m_dot_fuel * 2.2046
-        probe.hit("piston.starved", self.starved)
+        if probe.ON:
+            probe.hit("piston.starved", self.starved)
         z = torch.zeros_like(like)
         eq = torch.where(self.starved, z, eq)
         ff = torch.where(self.starved, z, ff)
@@ -753,26 +768,30 @@ class Piston:
         isfc = self._par(P, "bsfc-lbs_hphr", self.isfc0)
         me = self.t_mix.get(m_dot_fuel / m_dot_air)
         fmep_run = (-self.fmep_dyn * mps * FTTOM) - self.fmep_static
-        probe.hit("piston.spark_fail", running & (self.magnetos != 3))
+        if probe.ON:
+            probe.hit("piston.spark_fail", running & (self.magnetos != 3))
         power = torch.where(self.magnetos != 3, torch.full_like(like, self.spark_fail_drop), one)
         ihp_run = (pph / isfc) * me * power - sfhp
         rpm1 = torch.where(rpm < 1.0, 1.0, rpm)
         k_torque = torch.where(rpm < self.starter_rpm, 1.0 - JM.div(rpm, self.starter_rpm), 0.0)
         torque = self.starter_torque * k_torque * self._par(P, "starter-norm", self.starter_gain0)
         ihp_crank = JM.div(torque * rpm1, 5252.0)
-        probe.hit("piston.cranking", ~running & cranking)
-        probe.hit("piston.not_running_idle", ~running & ~cranking)
+        if probe.ON:
+            probe.hit("piston.cranking", ~running & cranking)
+            probe.hit("piston.not_running_idle", ~running & ~cranking)
         ihp = torch.where(running, ihp_run, torch.where(cranking, ihp_crank, -sfhp))
         fmep = torch.where(running, fmep_run, z)
         pumping = JM.div((pmep + fmep) * self.disp_si * rpm, self.cycles * 22371)
         hp = (ihp + pumping) - boost_loss
-        probe.hit("piston.ihp_below_threshold", running & (ihp < 0.1250))
+        if probe.ON:
+            probe.hit("piston.ihp_below_threshold", running & (ihp < 0.1250))
         running = running & ~(ihp < 0.1250)
 
         # ---- doEGT
         burning = running & (m_dot_air > 0.0)
-        probe.hit("piston.egt_burning", burning)
-        probe.hit("piston.egt_cooling", ~burning)
+        if probe.ON:
+            probe.hit("piston.egt_burning", burning)
+            probe.hit("piston.egt_cooling", ~burning)
         ce = self.t_comb.get(eq)
         enthalpy = m_dot_fuel * CALORIFIC_VALUE_FUEL * ce * 0.30
         heat_cap = (CP_AIR * m_dot_air) + (CP_FUEL * m_dot_fuel)
