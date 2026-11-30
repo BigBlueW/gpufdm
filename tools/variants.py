@@ -390,6 +390,16 @@ def variants():
     V["tpr_reverse_full"] = (tpr(tpr_minimal), ["--alt", "4000:12000", "--vc", "100:150", "--frames", "900", "--hold", "300",
                                                 "--throttle-set", "1"] + TPR_REV, "L410")
 
+    # ---- turbine engine driving a propeller (C130's t56: FGTurbine hands its thrust to FGPropeller as the power)
+    TP = ["--alt", "3000:20000", "--vc", "150:300", "--frames", "900", "--hold", "90"]
+
+    def tprop(**prop_set):
+        def f(root, acdir):
+            _piston_files(root, acdir, prop_edits={"set": prop_set})
+        return f
+
+    V["tprop_slow"] = (tprop(ixx=400), TP, "C130")
+    V["tprop_slower_gov"] = (tprop(ixx=150, minrpm=900, maxrpm=1300), TP, "C130")
     # ---- electric motor (c172p with its piston engine replaced by an electric one)
     def electric(power, direct=False):
         def f(root, acdir):

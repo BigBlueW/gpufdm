@@ -109,3 +109,8 @@ rkt_base_X15 X15 --alt 30000:60000 --vc 250:400 --n 3 --frames 900 --hold 60 --t
 rkt_base_J246 J246 --alt 30000:60000 --vc 200:400 --n 3 --frames 900 --hold 100 --throttle-set 0,1
 rkt_solid_J246 J246 --alt 30000:60000 --vc 200:400 --n 3 --frames 900 --hold 100 --throttle-set 0,1 --event 100:propulsion/engine/isp=250 --event 200:propulsion/engine[1]/isp=280 --event 300:propulsion/engine/mixture-ratio=0.5
 rkt_solid_empty_J246 J246 --alt 30000:60000 --vc 200:400 --n 3 --frames 900 --hold 100 --throttle-set 1 --set propulsion/tank/contents-lbs=5000 --set propulsion/tank[1]/contents-lbs=9000
+# --- turbine engine with a propeller (C130's t56), piston / turboprop aircraft found late (DHC6, pc7, pogo-jsbsim)
+base_C130 C130 --vc 150:300 --n 4 --frames 600
+base_DHC6 DHC6 --vc 100:200 --n 4 --frames 600
+base_pc7 pc7 --vc 100:200 --n 4 --frames 600
+base_pogo pogo-jsbsim --vc 100:200 --n 4 --frames 600

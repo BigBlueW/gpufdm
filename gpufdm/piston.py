@@ -350,6 +350,26 @@ class Propeller:
         P[p["thrust-lbs"]] = self.thrust
 
 
+class TurbineProp(Propeller):
+    """A propeller driven by a <turbine_engine>: FGTurbine::Calculate hands its thrust in lbs to Thruster->Calculate(),
+    which FGPropeller reads as the engine power (hp-units of ft*lbs/s, as FGPropeller::Calculate uses it). FGTurbine
+    never sets the propeller's advance or feather input: they stay at the constructor's 0 / false; no reverse."""
+
+    def __init__(self, thruster_el, doc, i, eng, device=None):
+        super().__init__(thruster_el, doc, i, device)
+        self.eng = eng
+
+    def reset_to_ic(self, like):
+        super().reset_to_ic(like)
+        self.advance = torch.zeros_like(like)
+        self.feather = torch.zeros_like(like, dtype=torch.bool)
+
+    def calculate(self, P, thrust):
+        t = super().calculate(P, self.eng.dt, thrust)
+        self.write(P)                    # the tied properties are the live state: sync() reads them back next Calculate
+        return t
+
+
 # -------------------------------------------------------------------------------------------------------------- piston
 class Piston:
     STATE = ("running", "starter", "starved", "magnetos", "boost_speed", "tmap", "map", "map_inhg", "hp", "ff_rate",

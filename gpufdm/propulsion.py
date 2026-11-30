@@ -286,6 +286,8 @@ class Turbine:
         self.fuel_density = 6.02
 
     owns_thruster = False                       # the manager runs the thruster after Calculate (Piston: inside it)
+    th = None                                   # a <propeller> thruster (C130's t56: FGTurbine Thruster->Calculate(thrust))
+    dt = 0.0
 
     def state_refs(self):
         return [(self, a) for a in Turbine.STATE]
@@ -312,6 +314,8 @@ class Turbine:
             self.n1 = torch.where(rows, v, self.n1)
         elif name == p["n2"]:
             self.n2 = torch.where(rows, v, self.n2)
+        elif self.th is not None:
+            return self.th.set_prop(P, name, v, rows)
         else:
             return False
         return True
@@ -371,6 +375,7 @@ class Turbine:
     # -------------------------------------------------------------- FGTurbine::Calculate
     def calculate(self, P, dt, thr_override=None):
         """One Calculate with in.TotalDeltaT = dt. Returns the engine thrust (before the thruster)."""
+        self.dt = dt
         self.run_functions(P, self.pre)
         get = self._get(P)
         qbar = P["aero/qbar-psf"]
@@ -567,6 +572,8 @@ class Turbine:
     def write(self, P, thrust):
         p = self.p
         P[p["n1"]], P[p["n2"]] = self.n1, self.n2
+        if self.th is not None:
+            self.th.write(P)
         P[p["thrust-lbs"]] = thrust
         P[p["fuel-flow-rate-pps"]] = self.ff_rate
         P[p["fuel-flow-rate-gph"]] = self.ff_rate * 3600 / self.fuel_density
@@ -595,7 +602,11 @@ class Propulsion:
             tag = e["doc"].tag if e["doc"] is not None else None
             if tag == "turbine_engine":
                 eng = Turbine(e["doc"], i, device)
-                th = DirectThruster(e["thruster_el"], e["thruster_doc"], i)
+                if e["thruster_doc"].tag == "propeller":
+                    from gpufdm import piston
+                    th = eng.th = piston.TurbineProp(e["thruster_el"], e["thruster_doc"], i, eng, device)
+                else:
+                    th = DirectThruster(e["thruster_el"], e["thruster_doc"], i)
             elif tag == "piston_engine":
                 from gpufdm import piston
                 th = piston.Propeller(e["thruster_el"], e["thruster_doc"], i, device)
