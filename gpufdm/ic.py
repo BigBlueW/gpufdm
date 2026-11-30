@@ -236,6 +236,7 @@ def set_initial_state(I, P):
     RN = JM.rdiv(E.a, torch.sqrt(1.0 - E.e2 * slat * slat))
     start = [(RN + 0.0) * clat * torch.cos(L["lon"]), (RN + 0.0) * clat * torch.sin(L["lon"]), ((1 - E.e2) * RN + 0.0) * slat]
     S = JM.location(start, E)
+    P["_aux/ic_lon"], P["_aux/ic_geod_lat"] = L["lon"], L["geod_lat"]     # FGInitialCondition::GetLongitudeRadIC / GetGeodLatitudeRadIC
     for k in range(3):
         P[f"_aux/neu0[{k}]"] = start[k]
         for j in range(3):

@@ -4,7 +4,7 @@ Port of the parts the F-16 uses: airspeeds (vt, vc compressible, ve), alpha/beta
 Reynolds number, Euler rates, aero pqr/uvw, ground speed/track/flight-path angle, total temperature/pressure,
 Nx/Ny/Nz, pilot acceleration at the eyepoint, h/b, load factor. No turbulence; the (tiny, IC-generated) steady
 wind is honoured. Not ported (not used by the F-16 or the packet, and they need
-FGLocation geodesy): position/distance-from-start-*, position/vrp-*, position/from-start-neu-*.
+FGLocation geodesy): position/vrp-*, position/from-start-neu-*, position/distance-from-start-* (gpufdm.geodesic).
 
 Model order in FGFDMExec::Run: Propagate, Input, Inertial, Atmosphere, Winds, Systems, MassBalance, **Auxiliary**,
 Propulsion, Aerodynamics, ..., Accelerations. So when this runs, P must hold:
@@ -167,6 +167,23 @@ def step(P, want=None):
     want = want or (lambda names: True)
     vrp_names = ("position/vrp-gc-latitude_deg", "position/vrp-longitude_deg", "position/vrp-radius-ft")
     neu_names = ("position/from-start-neu-n-ft", "position/from-start-neu-e-ft", "position/from-start-neu-u-ft")
+    dist_names = ("position/distance-from-start-lat-mt", "position/distance-from-start-lon-mt",
+                  "position/distance-from-start-mag-mt")
+    if "_aux/ic_lon" in P and want(dist_names):
+        # FGAuxiliary::Get{Longitude,Latitude}RelativePosition / GetDistanceRelativePosition: FGLocation::GetDistanceTo
+        # = Geodesic::Inverse(own geodetic lat/lon in degrees, target lat/lon in degrees) * fttom; the target of lon-mt
+        # is (own geodetic latitude, IC longitude), of lat-mt (IC geodetic latitude, own longitude), of mag-mt the IC
+        from gpufdm import geodesic
+        lat, lon = P["position/lat-geod-rad"], P["position/long-gc-rad"]
+        ilat, ilon = P["_aux/ic_geod_lat"], P["_aux/ic_lon"]
+        n = lat.shape[0]
+        cat = torch.cat
+        s12, _, _ = geodesic.earth().inverse(
+            cat([lat, lat, lat]) * radtodeg, cat([lon, lon, lon]) * radtodeg,
+            cat([lat, ilat, ilat]) * radtodeg, cat([ilon, lon, ilon]) * radtodeg)
+        d = s12 * fttom
+        P["position/distance-from-start-lon-mt"], P["position/distance-from-start-lat-mt"] = d[:n], d[n:2 * n]
+        P["position/distance-from-start-mag-mt"] = d[2 * n:]
     if want(vrp_names + neu_names):
         ecef = [P[f"position/ecef-{a}-ft"] for a in "xyz"]
         from gpufdm import inertial

@@ -5,6 +5,7 @@ Why not numpy: on AVX-512 machines numpy's float64 sin/cos/exp/log go through SV
 of arguments). torch's own CPU sin/cos differ from glibc in ~0.1 % and its CPU sqrt is not always correctly rounded;
 CUDA's differ in ~10 %.
 """
+import ctypes
 import math
 
 import numpy as np
@@ -45,6 +46,11 @@ def patch_torch():
                     ("exp", math.exp), ("log", math.log), ("sqrt", math.sqrt)):
         f = _vec(g)
         setattr(torch, name, lambda x, *a, _f=f, **k: torch.from_numpy(np.asarray(_f(_as_np(x)), dtype=np.float64)))
-    for name, g in (("atan2", math.atan2), ("pow", math.pow)):
+    # glibc's hypot is not plain IEEE operations (an FMA kernel is picked at run time), and Python's math.hypot is a
+    # different algorithm: call the real one
+    libm = ctypes.CDLL("libm.so.6")
+    libm.hypot.restype = ctypes.c_double
+    libm.hypot.argtypes = [ctypes.c_double, ctypes.c_double]
+    for name, g in (("atan2", math.atan2), ("pow", math.pow), ("hypot", libm.hypot)):
         f = _vec(g)
         setattr(torch, name, lambda x, y, _f=f: torch.from_numpy(np.asarray(_f(_as_np(x), _as_np(y)), dtype=np.float64)))

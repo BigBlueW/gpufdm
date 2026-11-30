@@ -25,6 +25,11 @@ UNREACHABLE = {
         "FGTurbine.cpp (1.3.1) Run() lines 268-269 (`if (Cutoff) phase = tpOff; if (Starved) phase = tpOff;`) only "
         "execute when the switch at line 160 picked tpRun; Calculate() lines 150 and 152 already forced tpOff for "
         "Cutoff (phase != tpSpinUp) and for Starved, and nothing between those lines and Run() changes either flag"),
+    "geodesic.meridian_demoted": (
+        "Geodesic.cpp (1.3.1) GenInverse: a meridional geodesic is given up (`meridian = false`) only when sig12 >= 1 and "
+        "m12x < 0, which the source comments as \"prolate and too close to anti-podal\"; for f >= 0 (the only case "
+        "ported) no input reached it: not in tests/test_geodesic.py (millions of meridional / antipodal / near-antipodal "
+        "pairs on ellipsoids with f from 0 to 0.99), not in the waypoint runs"),
 }
 
 

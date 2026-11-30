@@ -57,6 +57,9 @@ def main():
     ap.add_argument("--rand-prop", action="store_true",
                     help="every --hold frames also draw the mixture, the propeller advance (RPM governor) and the "
                          "feather command of every engine (fcs/{mixture,advance,feather}-cmd-norm[i])")
+    ap.add_argument("--rand-wp", action="store_true",
+                    help="every 10 x --hold frames draw a waypoint per IC (guidance/target_wp_{latitude,longitude}_rad: "
+                         "anywhere, near the aircraft, or near its antipode) for the waypoint FCS components")
     ap.add_argument("--refuel", action="store_true")
     ap.add_argument("--no-starter-frame", action="store_true",
                     help="reset without the starter frame: set-running while the engines are still in tpTrim")
@@ -158,6 +161,21 @@ def main():
                     for ac, v in zip(cpu, vals):
                         ac.fdm[name] = float(v)
                     sim.set_property(name, torch.tensor(vals, dtype=torch.float64))
+        if a.rand_wp and k % (10 * a.hold) == 0:
+            rw = np.random.default_rng(a.seed + 2000 + k)
+            lat0 = np.array([ac.fdm["position/lat-geod-rad"] for ac in cpu])
+            lon0 = np.array([ac.fdm["position/long-gc-rad"] for ac in cpu])
+            kind = rw.integers(0, 3, a.n)
+            tl = np.where(kind == 0, rw.uniform(-1.5, 1.5, a.n),
+                          np.where(kind == 1, lat0 + rw.uniform(-0.2, 0.2, a.n), -lat0 + rw.uniform(-0.01, 0.01, a.n)))
+            tn = np.where(kind == 0, rw.uniform(-np.pi, np.pi, a.n),
+                          np.where(kind == 1, lon0 + rw.uniform(-0.2, 0.2, a.n), lon0 + np.pi + rw.uniform(-0.01, 0.01, a.n)))
+            tl = np.clip(tl, -np.pi / 2, np.pi / 2)
+            for name, vals in (("guidance/target_wp_latitude_rad", tl), ("guidance/target_wp_longitude_rad", tn)):
+                driven.add(canon(name))
+                for ac, v in zip(cpu, vals):
+                    ac.fdm[name] = float(v)
+                sim.set_property(name, torch.tensor(vals, dtype=torch.float64))
         for i, ac in enumerate(cpu):
             ac.command(cmds[k, i])
             ac.step()

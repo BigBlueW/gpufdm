@@ -8,7 +8,8 @@ writes its own property ("fcs/<name>" unless the name contains '/') and every <o
 
 Components (SUPPORTED): pure_gain, scheduled_gain, aerosurface_scale, summer, switch, kinematic, pid, integrator,
 fcs_function, lag_filter, lead_lag_filter, washout_filter, second_order_filter, deadband, actuator, sensor (no
-noise: that draws from JSBSim's random generator), angle, distributor. <delay> where the C++ applies it (switch,
+noise: that draws from JSBSim's random generator; a noise of 0 draws nothing and is accepted), angle, distributor, waypoint_heading, waypoint_distance
+(gpufdm.geodesic). <delay> where the C++ applies it (switch,
 actuator, sensor), clipto (also cyclic).
 
 dt: FGFCSComponent captures fcs->GetChannelDeltaT() in its constructor, i.e. while the model is being loaded, when
@@ -67,7 +68,7 @@ def _surface_writes(name):
 # component elements Component handles (tools/coverage.py compares aircraft files against this)
 SUPPORTED = {"pure_gain", "scheduled_gain", "aerosurface_scale", "summer", "switch", "kinematic", "pid", "integrator",
              "fcs_function", "lag_filter", "lead_lag_filter", "washout_filter", "second_order_filter", "deadband",
-             "actuator", "sensor", "angle", "distributor"}
+             "actuator", "sensor", "angle", "distributor", "waypoint_heading", "waypoint_distance"}
 
 _OPS = {"==": torch.eq, "eq": torch.eq, "EQ": torch.eq, "!=": torch.ne, "ne": torch.ne, "NE": torch.ne,
         ">": torch.gt, "gt": torch.gt, "GT": torch.gt, ">=": torch.ge, "ge": torch.ge, "GE": torch.ge,
@@ -250,7 +251,8 @@ class Component:
             self.lag = _param(lag.text) if lag is not None else None
             self.state = ["a_prev_out", "a_hyst", "a_rate", "a_lag_in", "a_lag_out", "a_init", "a_lagval"]
         elif t == "sensor":
-            assert el.find("noise") is None, "sensor noise (random) not supported"
+            nz = el.find("noise")                   # FGSensor::ProcessSensorSignal: `if (noise_variance != 0.0) Noise()`
+            assert nz is None or float(nz.text) == 0.0, "sensor noise (random) not supported"
             q = el.find("quantization")
             self.bits = 0
             if q is not None:
@@ -275,6 +277,20 @@ class Component:
             u = el.get("unit")
             assert u in (None, "", "DEG", "RAD"), u
             self.out_unit = 180.0 / math.pi if u == "DEG" else 1.0
+        elif t in ("waypoint_heading", "waypoint_distance"):
+            # FGWaypoint: four properties (the unit attribute only knows "DEG" = 0.017453293, anything else is radians)
+            def ref(tag):
+                e = el.find(tag)
+                assert e is not None, f"{tag} is required for waypoint component {self.name}"
+                return canon(e.text), (0.017453293 if e.get("unit") == "DEG" else 1.0)
+            self.wp = [ref(k) for k in ("source_latitude", "source_longitude", "target_latitude", "target_longitude")]
+            u = el.get("unit")
+            if t == "waypoint_heading":
+                assert u in (None, "", "DEG", "RAD"), u
+                self.out_unit = _RADTODEG if u == "DEG" else 1.0
+            else:
+                assert u in (None, "", "FT", "M"), u
+                self.out_unit = 0.3048 if u == "M" else 1.0
         elif t == "distributor":
             self.exclusive = el.get("type") == "exclusive"
             assert el.get("type") in ("inclusive", "exclusive"), el.get("type")
@@ -429,11 +445,33 @@ class Component:
             c = torch.clamp(x1 * x2 + y1 * y2, -1.0, 1.0)      # max(-1, min(c, 1))
             a = torch.acos(c)
             out = torch.where(x1 * y2 >= x2 * y1, a * self.out_unit, -a * self.out_unit)
+        elif t in ("waypoint_heading", "waypoint_distance"):
+            out = self._waypoint(P)
         elif t == "distributor":
             self._distribute(P)
             return
         out = self._clip(P, out)
         self._set_output(P, out)
+
+    def _waypoint(self, P):
+        """FGWaypoint::Run: the source is an FGLocation set with SetPositionGeodetic(lon, lat, 0) and read back through
+        ComputeDerived (its geodetic latitude and longitude are not exactly the inputs), then FGLocation::GetHeadingTo /
+        GetDistanceTo = Geodesic::Inverse to the target. (The C++ throws when a latitude is beyond +-90 degrees; a
+        batch cannot, such a row just gives NaN.)"""
+        from gpufdm import geodesic, inertial
+        E = inertial.ELLIPSE
+        (sl, su), (sn, snu), (tl, tu), (tn, tnu) = self.wp
+        slat, slon = P[sl] * su, P[sn] * snu
+        tlat, tlon = P[tl] * tu, P[tn] * tnu
+        sinl, cosl = torch.sin(slat), torch.cos(slat)
+        RN = JM.rdiv(E.a, torch.sqrt(1.0 - E.e2 * sinl * sinl))
+        ecef = [(RN + 0.0) * cosl * torch.cos(slon), (RN + 0.0) * cosl * torch.sin(slon), ((1 - E.e2) * RN + 0.0) * sinl]
+        L = JM.location(ecef, E)
+        s12, azi1, _ = geodesic.earth().inverse(L["geod_lat"] * _RADTODEG, L["lon"] * _RADTODEG,
+                                                tlat * _RADTODEG, tlon * _RADTODEG)
+        if self.type == "waypoint_heading":
+            return azi1 * _DEGTORAD * self.out_unit              # x * 1.0 is exact
+        return s12 * self.out_unit
 
     def _filter(self, P, dt):
         x_new = self.inputs[0](P)
