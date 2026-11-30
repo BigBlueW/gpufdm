@@ -32,7 +32,7 @@ def main():
     ap.add_argument("--only", default=None, help="comma-separated tag prefixes")
     ap.add_argument("--no-variants", action="store_true")
     a = ap.parse_args()
-    out = os.path.expanduser(a.out)
+    out = os.path.abspath(os.path.expanduser(a.out))   # absolute: the runs are started with cwd=out
     os.makedirs(out, exist_ok=True)
     runs = []
     for ln in open(os.path.join(HERE, "scenarios.txt")):
@@ -73,8 +73,14 @@ def main():
     open(os.path.join(out, "coverage.txt"), "w").write(cov.stdout + cov.stderr)
     print(cov.stdout.splitlines()[0] if cov.stdout else cov.stderr[-500:])
     bad = [ln for ln in lines if ln.split()[1:2] != ["identical"]]
+    n_ident = len(lines) - len(bad)
+    if not a.no_variants and len(tags) == len(runs):
+        bad.append("variants: no variant ran (see variants.log)")
+    if cov.returncode != 0:
+        bad.append("branch_coverage.py failed: " + cov.stderr.strip().splitlines()[-1] if cov.stderr.strip() else "branch_coverage.py failed")
+    print(f"{len(lines)} runs, {n_ident} identical")
     if bad:
-        print("NOT IDENTICAL:\n" + "\n".join(bad))
+        print("NOT IDENTICAL OR NOT RUN:\n" + "\n".join(bad))
     sys.exit(1 if bad else 0)
 
 
