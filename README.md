@@ -132,24 +132,20 @@ aircraft that gpufdm does not write.
 
 | | `master` | branch | change |
 |---|---|---|---|
-| one CUDA graph, 4096 aircraft | 551 k aircraft-frames/s | 459 k | −17 % |
-| one CUDA graph, 16 384 aircraft | 1.94 M | 1.61 M | −17 % |
-| eager, per frame (CPU launch bound, the same at 4096 and 16 384) | 34 ms | 42 ms | +22 % slower |
-| one CUDA graph, 16 384, `diagnostics=True` | 1.94 M | 1.24 M | −36 % |
+| one CUDA graph, 4096 aircraft | 555 k aircraft-frames/s | 567 k | +2 % |
+| one CUDA graph, 16 384 aircraft | 1.939 M | 1.937 M | ±0 % |
+| eager, per frame (CPU launch bound, the same at 4096 and 16 384) | 33.6 ms | 32.7 ms | 3 % faster |
+| one CUDA graph, 16 384, `diagnostics=True` | 1.939 M | 1.43 M | −26 % |
 
-Why the branch is slower: it runs one generic code path for every aircraft, so each frame issues more, smaller
-kernels than the F-16-only version (about 6400 kernels per frame against 5132; 8460 with diagnostics on). Graph mode
-scales with the kernel count; eager mode is limited by how fast the CPU can launch them. The
-F-16 (one tank priority, no engine functions, fixed detents) does not need most of the generality it pays for (an engine-function pass
-for engines without functions, the tank-priority sort, the kinematic detent loops). `diagnostics=False` (the default
-of `GraphedFDM`) skips every output that nothing reads: properties the aircraft XML references are always computed,
-and `FDM(diagnostics=True)` (the default of `FDM`) keeps the full JSBSim property set. Results are bit for bit the
-same either way (checked on CPU against JSBSim, and on the GPU against `master`: 15 flight properties bit for bit,
-GPU vs CPU ≤ 5e-13).
-
-TODO before the multi-aircraft code replaces the F-16-only version: win the speed back by specialising at load time
-per aircraft (skip the tank sort when there is one priority, do not build engine functions that do not exist, fix the
-number of kinematic detents at load and run them as direct operations), staying bit for bit identical.
+Tensor operations per frame (`tools/count_ops.py`, a stand-in for the kernel count): `master` 5128, branch 5025
+(7000 with diagnostics on). An earlier state of the branch (6473 operations) was 17 % slower in graph mode and 22 % slower
+in eager mode; what won it back, without changing a bit of the results: the kinematic flight-control component runs only
+as many masked passes as it has detent intervals (one for the usual two-detent actuator, not three) with its rates and tables
+computed at load (`tests/test_kinematic.py` checks it against the plain port of the C++ loop, bit for bit, on random detents,
+times, steps and outputs), and the expressions that only feed the branch-coverage probe are no longer evaluated when the probe is off.
+`diagnostics=False` (the default of `GraphedFDM`) skips every output that nothing reads: properties the aircraft XML references
+are always computed, and `FDM(diagnostics=True)` (the default of `FDM`) keeps the full JSBSim property set. Results are bit for
+bit the same either way (checked on CPU against JSBSim, and the CUDA graph against eager execution, `tests/test_graph_aircraft.py`).
 
 The CPU reference is 880 aircraft-frames/s for one JSBSim process stepping the same aircraft
 (`golden/replay_fdm.py`).
