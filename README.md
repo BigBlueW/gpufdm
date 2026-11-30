@@ -88,12 +88,12 @@ gpufdm does not write at all, so "identical" never hides a missing output.
 | Electric engine | no bundled aircraft can fly in JSBSim; checked with c172p and f15 edited to use one |
 
 Beyond the aircraft files: `tools/variants.py` builds edited copies (every engine option, propeller mode, table form,
-function form, failure and fuel case it can think of) and `tools/scenarios.txt` lists 99 runs (long flights of 300 s,
+function form, failure and fuel case it can think of) and `tools/scenarios.txt` lists 103 runs (long flights of 300 s,
 fuel exhaustion and tank priorities, afterburner on and off, engine start / abort / relight / stall / seize, mixture,
 boost, feathering, reverse, magnetos, vacuum, propellant flameout, refuel, fuel dump …). `tools/run_scenarios.py` runs them all.
 `gpufdm/probe.py` marks each data-dependent branch and `tools/branch_coverage.py` reports which outcome of which branch
-a JSBSim comparison has covered: of the 130 branches, 129 are verified in both directions and 1 is proven unreachable
-(`probe.UNREACHABLE` says why). The last full run (scenarios + variants): 139 runs, 139 identical.
+a JSBSim comparison has covered: of the 148 branches, 146 are verified in both directions and 2 are proven unreachable
+(`probe.UNREACHABLE` says why). The last full run (scenarios + variants): 143 runs, 143 identical (the geodesic branches are covered by `tests/test_geodesic.py` as well).
 
 **What does not run, and why** (`python tools/coverage.py --jsbsim` prints it for the installed package):
 
