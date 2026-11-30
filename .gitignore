@@ -3,5 +3,5 @@ __pycache__/
 ref/
 golden/data/
 *.npz
-JSBout*.csv
-global5000.csv
+# output files JSBSim writes when an aircraft has an <output> element (JSBout*.csv, BallOut.csv, pogo.csv, global5000.csv ...)
+/*.csv

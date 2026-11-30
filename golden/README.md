@@ -4,6 +4,9 @@ The GPU port is correct when, given the same initial condition and the same per-
 trajectories. Everything here comes from **real CPU JSBSim 1.3.1** (pip package `jsbsim==1.3.1`)
 set up by `driver.py` (one aircraft: load, IC, RunIC, engine start, command clamp; below).
 
+These recorded trajectories are for the **F-16**. The other aircraft are compared live against JSBSim instead, property by
+property and frame by frame, with `tools/vs_jsbsim.py` and `tools/run_scenarios.py` (see the top-level README).
+
 | file | what |
 |---|---|
 | `driver.py` | the CPU JSBSim aircraft every tool here uses (and the reset sequence `gpufdm/reset.py` ports) |
@@ -89,6 +92,8 @@ feeds the recorded commands.
 - **CPU, glibc transcendentals (`--glibc --exact`): 81 of 81 aircraft sequences bit for bit on every recorded channel
   the port models, for the whole run** (61 grid/manoeuvre runs up to 60 s, 16 duel aircraft 300 s). This is the
   proof that the arithmetic is ported exactly; ~10 000 aircraft-frames/s at batch 81.
+  Rerun on the `multi-aircraft` branch (2026-11-30, `--glibc --exact`): 86 sequences (70 grid/manoeuvre runs, 16 duel
+  aircraft), no channel exceeded in any run.
 - **CUDA (`reset:GraphedFDM`, default tolerance table)**: CUDA's sin/cos/atan2/pow differ from glibc by 1 ulp in a
   few % of arguments, so the runs drift from frame 1 at the ulp level. No key channel (h, vt, φ/θ/ψ, α, thrust, fuel)
   leaves tolerance in any run. Largest errors:

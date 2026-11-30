@@ -7,8 +7,8 @@ before anything is built on top.
 
 ## What it is for, and what it is not
 
-- **For**: stepping many F-16s in parallel on one GPU with JSBSim's own numbers — reinforcement learning, Monte-Carlo
-  studies, parameter sweeps. Each aircraft takes the four JSBSim commands (aileron, elevator, rudder, throttle) and
+- **For**: stepping many aircraft of one type in parallel on one GPU with JSBSim's own numbers — reinforcement learning,
+  Monte-Carlo studies, parameter sweeps. Each aircraft takes the four JSBSim commands (aileron, elevator, rudder, throttle) and
   exposes the same properties JSBSim does (`position/h-sl-ft`, `velocities/vc-kts`, …).
 - **Aircraft**: the F-16, and most of the aircraft bundled with JSBSim 1.3.1 (list and status below). The XML
   interpreter reads whatever aircraft file it is given; an element or engine type that is not ported stops the
