@@ -115,3 +115,9 @@ base_DHC6 DHC6 --vc 100:200 --n 4 --frames 600
 base_pc7 pc7 --vc 100:200 --n 4 --frames 600
 base_pogo pogo-jsbsim --vc 100:200 --n 4 --frames 600
 base_ballx ballx --vc 50:150 --n 4 --frames 600
+# --- waypoint FCS (GeographicLib geodesic: heading and distance to a waypoint that is drawn anywhere, near, or near the antipode)
+wp_c310 c310 --alt 3000:20000 --vc 100:250 --n 16 --frames 1500 --rand-wp --hold 20 --seed 3
+wp_c172x c172x --alt 3000:10000 --vc 100:200 --n 8 --frames 900 --rand-wp --hold 20
+wp_global5000 global5000 --alt 20000:40000 --vc 250:400 --n 8 --frames 900 --rand-wp --hold 20
+# --- distance from start over long flights
+dist_737 737 --alt 20000:40000 --vc 300:500 --n 8 --frames 3000

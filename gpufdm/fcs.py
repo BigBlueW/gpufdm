@@ -7,8 +7,8 @@ frame (execrate) and only while its execute property is true; its components run
 writes its own property ("fcs/<name>" unless the name contains '/') and every <output>.
 
 Components (SUPPORTED): pure_gain, scheduled_gain, aerosurface_scale, summer, switch, kinematic, pid, integrator,
-fcs_function, lag_filter, lead_lag_filter, washout_filter, second_order_filter, deadband, actuator, sensor (no
-noise: that draws from JSBSim's random generator; a noise of 0 draws nothing and is accepted), angle, distributor, waypoint_heading, waypoint_distance
+fcs_function, lag_filter, lead_lag_filter, washout_filter, second_order_filter, deadband, actuator, sensor (noise from JSBSim's
+generator: gpufdm.rng, one noisy sensor per aircraft), angle, distributor, waypoint_heading, waypoint_distance
 (gpufdm.geodesic). <delay> where the C++ applies it (switch,
 actuator, sensor), clipto (also cyclic).
 
@@ -27,7 +27,7 @@ import re
 import torch
 
 from gpufdm import jsbmath as JM
-from gpufdm import probe
+from gpufdm import probe, rng
 from gpufdm.props import canon, indexed, mk_property_name
 from gpufdm.xmlfn import Function, Table, compile_node
 
@@ -152,6 +152,9 @@ def _equal_to_roundoff(a, b):
     return (a - b).abs() <= eps * torch.maximum(a.abs(), b.abs())
 
 
+_WP_CACHE = {}          # waypoint geodesics of the current FCS run, cleared by FCS.step
+
+
 class Component:
     def __init__(self, el, dt):
         self.type = el.tag
@@ -252,7 +255,11 @@ class Component:
             self.state = ["a_prev_out", "a_hyst", "a_rate", "a_lag_in", "a_lag_out", "a_init", "a_lagval"]
         elif t == "sensor":
             nz = el.find("noise")                   # FGSensor::ProcessSensorSignal: `if (noise_variance != 0.0) Noise()`
-            assert nz is None or float(nz.text) == 0.0, "sensor noise (random) not supported"
+            self.noise = 0.0 if nz is None else float(nz.text)
+            if self.noise != 0.0:                   # unknown variation -> PERCENT, unknown distribution -> UNIFORM
+                self.noise_abs = nz.get("variation") == "ABSOLUTE"
+                self.noise_gauss = nz.get("distribution") == "GAUSSIAN"
+                self.counters = ["n_idx"]
             q = el.find("quantization")
             self.bits = 0
             if q is not None:
@@ -303,7 +310,7 @@ class Component:
             raise NotImplementedError(f"FCS component <{t}> ({self.name})")
         if self.delay:
             self.state = self.state + ["d_buf"]
-            self.counters = ["d_index"]
+            self.counters = self.counters + ["d_index"]
 
     # ---------------------------------------------------------------- state
     def writes(self):
@@ -313,6 +320,8 @@ class Component:
         out = []
         for o in self.outputs + [self.name]:
             out += [o] + _surface_writes(o)
+        if self.type == "actuator" and self.clip is not None:
+            out.append(self.name + "/saturated")
         return out
 
     def reset_state(self, like):
@@ -331,6 +340,8 @@ class Component:
             self.a_lagval = z.clone() if self.lag is None else torch.full_like(like, float("nan"))
         elif t == "sensor":
             self.s_prev_in, self.s_prev_out, self.s_drift = z.clone(), z.clone(), z.clone()
+            if self.noise != 0.0:
+                self.n_idx = torch.zeros_like(like, dtype=torch.long)       # draws taken from JSBSim's generator so far
         if self.delay:
             self.d_buf = torch.zeros(like.shape[0], self.delay, dtype=DT, device=like.device)
             self.d_index = torch.zeros_like(like, dtype=torch.long)
@@ -451,6 +462,10 @@ class Component:
             self._distribute(P)
             return
         out = self._clip(P, out)
+        if t == "actuator" and self.clip is not None:
+            # FGActuator::Run: saturated = the clipped output sits on a non-zero limit (max tested first)
+            vmin, vmax = _like(self.clip[0](P), out), _like(self.clip[1](P), out)
+            P[self.name + "/saturated"] = (((out >= vmax) & (vmax != 0.0)) | ((out <= vmin) & (vmin != 0.0))).to(out.dtype)
         self._set_output(P, out)
 
     def _waypoint(self, P):
@@ -458,20 +473,29 @@ class Component:
         ComputeDerived (its geodetic latitude and longitude are not exactly the inputs), then FGLocation::GetHeadingTo /
         GetDistanceTo = Geodesic::Inverse to the target. (The C++ throws when a latitude is beyond +-90 degrees; a
         batch cannot, such a row just gives NaN.)"""
+        (sl, su), (sn, snu), (tl, tu), (tn, tnu) = self.wp
+        src = (P[sl], P[sn], P[tl], P[tn])
+        key = tuple(id(x) for x in src) + (su, snu, tu, tnu)
+        hit = _WP_CACHE.get(key)                                # a heading and a distance component with the same four
+        if hit is None:                                         # inputs (GNCUtilities.xml) share one geodesic per FCS run
+            slat, slon = src[0] * su, src[1] * snu
+            tlat, tlon = src[2] * tu, src[3] * tnu
+            hit = _WP_CACHE[key] = (src,) + self._geodesic(slat, slon, tlat, tlon)
+        s12, azi1 = hit[1], hit[2]
+        if self.type == "waypoint_heading":
+            return azi1 * _DEGTORAD * self.out_unit              # x * 1.0 is exact
+        return s12 * self.out_unit
+
+    def _geodesic(self, slat, slon, tlat, tlon):
         from gpufdm import geodesic, inertial
         E = inertial.ELLIPSE
-        (sl, su), (sn, snu), (tl, tu), (tn, tnu) = self.wp
-        slat, slon = P[sl] * su, P[sn] * snu
-        tlat, tlon = P[tl] * tu, P[tn] * tnu
         sinl, cosl = torch.sin(slat), torch.cos(slat)
         RN = JM.rdiv(E.a, torch.sqrt(1.0 - E.e2 * sinl * sinl))
         ecef = [(RN + 0.0) * cosl * torch.cos(slon), (RN + 0.0) * cosl * torch.sin(slon), ((1 - E.e2) * RN + 0.0) * sinl]
         L = JM.location(ecef, E)
         s12, azi1, _ = geodesic.earth().inverse(L["geod_lat"] * _RADTODEG, L["lon"] * _RADTODEG,
                                                 tlat * _RADTODEG, tlon * _RADTODEG)
-        if self.type == "waypoint_heading":
-            return azi1 * _DEGTORAD * self.out_unit              # x * 1.0 is exact
-        return s12 * self.out_unit
+        return s12, azi1
 
     def _filter(self, P, dt):
         x_new = self.inputs[0](P)
@@ -566,6 +590,10 @@ class Component:
             out = self.s_ca * (out + self.s_prev_in) + self.s_prev_out * self.s_cb
             self.s_prev_out = out
             self.s_prev_in = x
+        if self.noise != 0.0:                       # FGSensor::Noise: the next draw of the FDM's generator (gpufdm.rng)
+            rv = rng.draw(self.noise_gauss, self.n_idx)
+            self.n_idx = self.n_idx + 1
+            out = out + self.noise * rv if self.noise_abs else out * (1.0 + self.noise * rv)
         if self.drift_rate != 0.0:
             self.s_drift = self.s_drift + self.drift_rate * dt
             out = out + self.s_drift
@@ -827,6 +855,9 @@ class FCS:
                     raise NotImplementedError(f"<function type={ftype}> in a system")
             self.channels += [Channel(ch, dt) for ch in d.findall("channel")]
         self.components = [c for ch in self.channels for c in ch.components]
+        if sum(getattr(c, "noise", 0.0) != 0.0 for c in self.components) > 1:
+            raise NotImplementedError("several noisy sensors share one JSBSim generator: their draws interleave per "
+                                      "execution, only one is ported (gpufdm.rng)")
 
     def reset(self, like):
         for ch in self.channels:
@@ -850,6 +881,7 @@ class FCS:
 
     def step(self, P, sim_dt=1.0 / 60.0):
         """sim_dt: the simulation step of this run (0 inside RunIC: channels with execrate do not count)."""
+        _WP_CACHE.clear()
         self._functions(P, self.pre)
         for i in range(self.n_engines):
             for cmd, pos in (("throttle-cmd-norm", "throttle-pos-norm"), ("mixture-cmd-norm", "mixture-pos-norm"),

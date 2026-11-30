@@ -101,6 +101,9 @@ def _hypot(x, y):
     return torch.hypot(x, y)
 
 
+_CBRT_FACTOR = {}
+
+
 def _cbrt(x):
     """glibc's cbrt (sysdeps/ieee754/dbl-64/s_cbrt.c) in torch operations: x = xm * 2^xe, xm in [0.5, 1), a degree-6
     polynomial start, one Halley step, scaled by 2^(xe % 3 / 3) and 2^(xe / 3)."""
@@ -118,8 +121,11 @@ def _cbrt(x):
             * xm))
     t2 = u * u * u
     xe = xe.to(torch.int64)
-    factor = torch.tensor([1.0 / 1.5874010519681994748, 1.0 / 1.2599210498948731648, 1.0,
-                           1.2599210498948731648, 1.5874010519681994748], dtype=x.dtype, device=x.device)
+    factor = _CBRT_FACTOR.get(x.device)             # (built on the first call, outside any CUDA graph capture)
+    if factor is None:
+        factor = _CBRT_FACTOR[x.device] = torch.tensor(
+            [1.0 / 1.5874010519681994748, 1.0 / 1.2599210498948731648, 1.0, 1.2599210498948731648,
+             1.5874010519681994748], dtype=torch.float64, device=x.device)
     ym = u * (t2 + 2.0 * xm) / (2.0 * t2 + xm) * factor[2 + torch.fmod(xe, 3)]
     ym = W(x > 0.0, ym, -ym)
     return W(x == 0.0, x, torch.ldexp(ym, torch.div(xe, 3, rounding_mode="trunc")))

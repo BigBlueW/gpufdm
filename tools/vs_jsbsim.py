@@ -199,7 +199,14 @@ def main():
         import json
         from gpufdm import probe
         json.dump({k: sorted(v) for k, v in probe.SEEN.items()}, open(a.probe, "w"))
-    unmod = sorted(changed - driven - {canon(n) for evs in events.values() for n, _ in evs})    # written by us
+    # <function>s inside the aircraft's <output> elements are computed by JSBSim's output model when it writes its file
+    # (at the output rate, while it is enabled), not by a flight-dynamics model: stale between writes, so not compared
+    from gpufdm.model import load_aircraft
+    outfn = {canon(f.get("name")) for o in load_aircraft(a.aircraft).root.findall("output")
+             for f in o.findall("function") if f.get("name")}
+    if changed & outfn:
+        print(f"  not compared (functions of the <output> element, written when JSBSim writes its output): {sorted(changed & outfn)}")
+    unmod = sorted(changed - outfn - driven - {canon(n) for evs in events.values() for n, _ in evs})    # written by us
     print(f"  not modelled but changing in JSBSim: {len(unmod)}" + (f": {unmod}" if unmod else ""))
     sys.exit(0 if (bad is None and not unmod) else 1)
 

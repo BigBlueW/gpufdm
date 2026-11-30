@@ -84,6 +84,7 @@ gpufdm does not write at all, so "identical" never hides a missing output.
 | Turbine engine driving a propeller | C130 |
 | Rocket (liquid, solid, thrust vectoring) | x24b, X15, J246 |
 | No engine (gliders, shuttle, bombs, table test) | SGS, sgs126, sgs233, minisgs, Shuttle, ball, ballx, mk82 |
+| Autopilot with waypoint heading / distance (GeographicLib geodesic), noisy sensor | c310, c172x, global5000 |
 | Electric engine | no bundled aircraft can fly in JSBSim; checked with c172p and f15 edited to use one |
 
 Beyond the aircraft files: `tools/variants.py` builds edited copies (every engine option, propeller mode, table form,
@@ -98,7 +99,6 @@ a JSBSim comparison has covered: of the 130 branches, 129 are verified in both d
 
 | Aircraft | Reason |
 |---|---|
-| c310, c172x, global5000 | waypoint / angle flight-control components need GeographicLib's geodesic inverse (not ported yet) |
 | weather-balloon, Submarine_Scout, ZLT-NT | buoyancy: gas cells are not ported |
 | ah1s | rotor: not ported (not planned) |
 | F450 | brushless DC motor and the accelerometer / gyro / magnetometer components: not ported |
@@ -106,17 +106,33 @@ a JSBSim comparison has covered: of the 130 branches, 129 are verified in both d
 | fokker50, fokker100, f104, Pterosaur, L17, dr1, paraglider | **cannot be used as a reference**: JSBSim 1.3.1 itself stops at the first frame because the model reads a FlightGear property that does not exist outside FlightGear (`/controls/engines/engine/throttle`, `/sim/model/pushback/position-norm`, `systems/radar/range`, `fcs/flaps-pos-deg` …) or flies off to NaN. gpufdm builds most of them, but nothing proves them, so they are not claimed. |
 
 Engines and thrusters outside this table, and FCS components, XML elements or options the files use that are not ported, stop the
-load by name. `position/distance-from-start-{lat,lon,mag}-mt` (a geodesic distance) is the one property JSBSim changes on every
-aircraft that gpufdm does not write.
+load by name.
+
+**Geodesics.** `gpufdm/geodesic.py` is `Geodesic::Inverse` of the GeographicLib that JSBSim 1.3.1 ships (distance and both
+azimuths between two points on the ellipsoid; order-6 series, Newton iteration with bracketing, the astroid start for
+near-antipodal points). It feeds `position/distance-from-start-{lat,lon,mag}-mt` and the `waypoint_heading` /
+`waypoint_distance` flight-control components. `tests/test_geodesic.py` compares it with JSBSim's own `Geodesic.cpp`
+(compiled with g++): bit for bit on millions of pairs — random, short, near-antipodal, same meridian, equator, poles, equal
+points, longitudes outside ±180 — on JSBSim's earth, a sphere, WGS84 in metres and ellipsoids with flattening up to 0.99.
+Not ported: the direct problem, geodesic lines, area, prolate ellipsoids. Cost: a heading and a distance component with the same inputs (as in `systems/GNCUtilities.xml`) share one geodesic, about
+3000 tensor ops per frame (the c310 is 7 602 ops per frame in all, the F-16 5 025); a long line needs Newton iterations, and inside a
+CUDA graph the iteration count is fixed at 20, enough for every one of 120 000 adversarial pairs; `Geodesic.unfinished` flags rows that would need more.
+
+**Random numbers.** A `<sensor>` with `<noise>` draws from JSBSim's generator (`std::default_random_engine` seed 0 with
+libstdc++'s uniform / normal distributions); every JSBSim instance starts from the same seed, so `gpufdm/rng.py` precomputes
+that sequence (`tests/test_rng.py` checks it against JSBSim sensors bit for bit). Supported: one noisy sensor per aircraft
+(several would interleave their draws in the order they run).
 
 **Known limitations**
 
-- Air only, no gas cells, no rotors; GeographicLib not ported yet (above).
+- Air only, no gas cells, no rotors.
 - A row whose JSBSim aircraft touches the ground is dropped from the comparison (gpufdm models no ground force).
 - `<mod>` with a divisor below 1 kills JSBSim with SIGFPE (below); the port returns NaN instead.
 - `<fmod>` and cyclic `clipto` on the CPU are not exact beyond |a/b| ≈ 2^52 (torch's vectorised `fmod`, below).
 - The GPU is tolerance-checked, not bit-exact (CUDA's own sin / cos); the CPU with `--glibc` is the proof.
-- Sensors with noise draw from JSBSim's random generator and are not ported.
+- More than one noisy sensor per aircraft stops the load (see Random numbers). The `<function>`s inside an aircraft's `<output>`
+  element (c172x has one) are computed by JSBSim's output writer, not by a model: gpufdm does not write them and
+  `tools/vs_jsbsim.py` does not compare them.
 
 **Speed.** Two sets of numbers, from two versions of the code; read them as that.
 
