@@ -83,16 +83,16 @@ gpufdm does not write at all, so "identical" never hides a missing output.
 | Turboprop | L410, DHC6, pc7, pogo-jsbsim |
 | Turbine engine driving a propeller | C130 |
 | Rocket (liquid, solid, thrust vectoring) | x24b, X15, J246 |
-| No engine (gliders, shuttle, bombs) | SGS, sgs126, sgs233, minisgs, Shuttle, ball, mk82 |
+| No engine (gliders, shuttle, bombs, table test) | SGS, sgs126, sgs233, minisgs, Shuttle, ball, ballx, mk82 |
 | Electric engine | no bundled aircraft can fly in JSBSim; checked with c172p and f15 edited to use one |
 
 Beyond the aircraft files: `tools/variants.py` builds edited copies (every engine option, propeller mode, table form,
-function form, failure and fuel case it can think of) and `tools/scenarios.txt` lists 130+ runs (long flights of 300 s,
+function form, failure and fuel case it can think of) and `tools/scenarios.txt` lists 99 runs (long flights of 300 s,
 fuel exhaustion and tank priorities, afterburner on and off, engine start / abort / relight / stall / seize, mixture,
 boost, feathering, reverse, magnetos, vacuum, propellant flameout, refuel, fuel dump …). `tools/run_scenarios.py` runs them all.
 `gpufdm/probe.py` marks each data-dependent branch and `tools/branch_coverage.py` reports which outcome of which branch
 a JSBSim comparison has covered: of the 130 branches, 129 are verified in both directions and 1 is proven unreachable
-(`probe.UNREACHABLE` says why). The last full run: 129 scenarios, 129 identical.
+(`probe.UNREACHABLE` says why). The last full run (scenarios + variants): 139 runs, 139 identical.
 
 **What does not run, and why** (`python tools/coverage.py --jsbsim` prints it for the installed package):
 
@@ -102,7 +102,6 @@ a JSBSim comparison has covered: of the 130 branches, 129 are verified in both d
 | weather-balloon, Submarine_Scout, ZLT-NT | buoyancy: gas cells are not ported |
 | ah1s | rotor: not ported (not planned) |
 | F450 | brushless DC motor and the accelerometer / gyro / magnetometer components: not ported |
-| ballx | needs N-dimensional nested tables: not ported yet |
 | blank | an empty template: JSBSim itself does not load it |
 | fokker50, fokker100, f104, Pterosaur, L17, dr1, paraglider | **cannot be used as a reference**: JSBSim 1.3.1 itself stops at the first frame because the model reads a FlightGear property that does not exist outside FlightGear (`/controls/engines/engine/throttle`, `/sim/model/pushback/position-norm`, `systems/radar/range`, `fcs/flaps-pos-deg` …) or flies off to NaN. gpufdm builds most of them, but nothing proves them, so they are not claimed. |
 
@@ -112,7 +111,7 @@ aircraft that gpufdm does not write.
 
 **Known limitations**
 
-- Air only, no gas cells, no rotors; GeographicLib and N-D nested tables not ported yet (above).
+- Air only, no gas cells, no rotors; GeographicLib not ported yet (above).
 - A row whose JSBSim aircraft touches the ground is dropped from the comparison (gpufdm models no ground force).
 - `<mod>` with a divisor below 1 kills JSBSim with SIGFPE (below); the port returns NaN instead.
 - `<fmod>` and cyclic `clipto` on the CPU are not exact beyond |a/b| ≈ 2^52 (torch's vectorised `fmod`, below).

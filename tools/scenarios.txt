@@ -114,3 +114,4 @@ base_C130 C130 --vc 150:300 --n 4 --frames 600
 base_DHC6 DHC6 --vc 100:200 --n 4 --frames 600
 base_pc7 pc7 --vc 100:200 --n 4 --frames 600
 base_pogo pogo-jsbsim --vc 100:200 --n 4 --frames 600
+base_ballx ballx --vc 50:150 --n 4 --frames 600
