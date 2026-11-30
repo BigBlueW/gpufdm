@@ -21,7 +21,7 @@ fuel-flow-rate-gph, fuel-used-lbs, x/y/z-position, engine-rpm, propeller-rpm, ad
 thrust-coefficient, helical-tip-Mach, prop-induced-velocity_fps, propeller-power-ftlbps, propeller-torque-ftlb}.
 The tied parameters (friction-hp, bsfc-lbs_hphr, starter-norm, volumetric-efficiency, air-intake-impedance-factor,
 ram-air-factor, cooling-factor, boostloss-factor) are read from P every frame, so writing them has JSBSim's effect.
-Not ported: a propeller with a turbine/turboprop engine, reverse pitch (turboprop only), gimballed thrusters.
+Reverse pitch is driven by a turboprop (gpufdm/turboprop.py). Not ported: gimballed propellers.
 """
 import math
 
@@ -132,6 +132,7 @@ class Propeller:
         self.max_pitch = _num(e, "maxpitch", 0.0)
         self.min_rpm = _num(e, "minrpm", 0.0)
         self.max_rpm = _num(e, "maxrpm", 0.0)
+        self.reverse_pitch = _num(e, "reversepitch", 0.0)
         self.const_speed0 = 0
         if e.find("maxrpm") is not None:
             self.const_speed0 = 1
@@ -163,6 +164,8 @@ class Propeller:
                                               "thrust-lbs")}
         self.advance = None
         self.feather = None
+        self.reversed = None                 # set by a turboprop every Calculate (FGPropeller::SetReverse / SetReverseCoef)
+        self.reverse_coef = None
 
     # -------------------------------------------------------------- state
     def state_refs(self):
@@ -214,13 +217,26 @@ class Propeller:
             feathered = self.feather
             rpm_req = self.min_rpm + (self.max_rpm - self.min_rpm) * self.advance
             d_rpm = rpm_req - rpm
-            gov = const & ~feathered
+            rev = self.reversed if self.reversed is not None else torch.zeros_like(feathered)
+            gov = const & ~feathered & ~rev
+            rv = const & ~feathered & rev
             pitch = self.pitch
             pitch = torch.where(gov & (rpm > 200.0), pitch - d_rpm * dt, pitch)
             lo, hi = pitch < self.min_pitch, pitch > self.max_pitch
             probe.hit("prop.pitch_min", gov & lo)
             probe.hit("prop.pitch_max", gov & ~lo & hi)
             pitch = torch.where(gov, torch.where(lo, self.min_pitch, torch.where(hi, self.max_pitch, pitch)), pitch)
+            if self.reversed is not None:
+                # reversed propeller: pitch follows the throttle lever (beta range), limited when RPM exceeds the maximum
+                pitch_req = self.min_pitch - (self.min_pitch - self.reverse_pitch) * self.reverse_coef
+                pr = torch.where(rpm > 200.0, pitch + JM.div(pitch_req - pitch, 200.0), pitch)
+                over = rpm > self.max_rpm
+                p2 = pr + JM.div(self.max_rpm - rpm, 50.0)
+                p2 = torch.where(p2 < self.reverse_pitch, self.reverse_pitch,
+                                 torch.where(p2 > self.max_pitch, self.max_pitch, p2))
+                probe.hit("prop.reversed", rv)
+                probe.hit("prop.reversed_overspeed", rv & over)
+                pitch = torch.where(rv, torch.where(over, p2, pr), pitch)
             pitch = torch.where(const & feathered, pitch + JM.div(self.max_pitch - pitch, 300.0), pitch)
             probe.hit("prop.governor_active", gov & (rpm > 200.0))
             probe.hit("prop.governor_low_rpm", gov & ~(rpm > 200.0))
@@ -292,7 +308,7 @@ class Propeller:
             self.act_z = torch.where(move, self.loc[2] + factor * lv[1], self.act_z)
         omega = rps * 2.0 * math.pi
         self.thrust = thrust
-        self.tq = (-self.sense * power) / torch.clamp(omega, min=0.01)
+        self.tq = (-self.sense * power) / torch.where(omega > 0.01, omega, 0.01)     # std::max(0.01, omega): NaN -> 0.01
         vh = [self.ixx * omega * self.sense * self.sense_multiplier, torch.zeros_like(like), torch.zeros_like(like)]
         spinning = omega > 0.01
         probe.hit("prop.omega_low", ~spinning)

@@ -263,12 +263,151 @@ def variants():
     V["pst_boost_override"] = (boost({"set": {"boostmanual": 0, "boostoverride": 1}}), BOOST, "p51d")
     V["pst_boost_takeoff"] = (boost({"set": {"boostmanual": 0, "takeoffboost": (70, "INHG")}}), BOOST, "p51d")
     V["pst_boost_loss"] = (boost({"set": {"boostmanual": 0, "boost-loss-factor": 0.3}}), BOOST, "p51d")
-    V["pst_boost_dive"] = (boost({"set": {"boostmanual": 0}}),
-                           ["--alt", "7000:8000", "--vc", "250:330", "--frames", "2400", "--hold", "300",
+    def boost_free(edits):
+        """The P-51D's own systems file writes propulsion/engine/boost-speed (altitude switch) over the engine's
+        automatic boost control: send that output elsewhere so the engine's own up/down switching runs."""
+        def f(root, acdir):
+            _piston_files(root, acdir, edits)
+            fn = os.path.join(acdir, "Systems", "propulsion.xml")
+            txt = open(fn).read()
+            assert "<output> propulsion/engine/boost-speed </output>" in txt
+            open(fn, "w").write(txt.replace("<output> propulsion/engine/boost-speed </output>",
+                                            "<output> systems/engine/boost-speed-unused </output>"))
+        return f
+
+    V["pst_boost_dive"] = (boost_free({"set": {"boostmanual": 0}}),
+                           ["--alt", "9500:12000", "--vc", "150:250", "--frames", "2400", "--hold", "300",
                             "--elevator-bias", "0.9", "--amp", "0.1", "--throttle-set", "0.6,1", "--n", "4"], "p51d")
     V["pst_boost_bad"] = (boost({"set": {"ratedboost2": (0, "INHG")}}), BOOST, "p51d")
     V["pst_boost_manual_events"] = (boost({}), BOOST + ["--event", "300:propulsion/engine/boost-speed=1",
                                                           "--event", "900:propulsion/engine/boost-speed=0"], "p51d")
+    # ---- turboprop (the L410: two M601 engines with a reversing constant-speed propeller)
+    TPR = ["--alt", "4000:12000", "--vc", "100:150", "--frames", "1200", "--hold", "60", "--rand-prop",
+           "--throttle-set", "0,0.5,0.8,1"]
+    TPR_START = ["--event", "5:propulsion/active_engine=-1", "--event", "20:propulsion/cutoff_cmd=1",
+                 "--event", "20:propulsion/engine/set-running=0", "--event", "20:propulsion/engine[1]/set-running=0",
+                 "--event", "100:propulsion/starter_cmd=1", "--event", "400:propulsion/cutoff_cmd=0"]
+    TPR_REV = ["--event", "300:propulsion/engine/reverser=1", "--event", "300:propulsion/engine[1]/reverser=1",
+               "--event", "800:propulsion/engine/reverser=0", "--event", "800:propulsion/engine[1]/reverser=0"]
+
+    def tpr(edit):
+        def f(root, acdir):
+            os.makedirs(os.path.join(acdir, "Engines"), exist_ok=True)
+            eng = ET.parse(os.path.join(jsbsim_dir(), "engine", "engtm601.xml")).getroot()
+            edit(eng)
+            ET.ElementTree(eng).write(os.path.join(acdir, "Engines", "engtm601-var.xml"))
+            for e in root.find("propulsion").findall("engine"):
+                e.set("file", "engtm601-var")
+        return f
+
+    def _set(eng, tag, val):
+        e = eng.find(tag)
+        if e is None:
+            e = _el(tag)
+            eng.append(e)
+        e.text = f" {val} "
+
+    def _rm(eng, *tags):
+        for t in tags:
+            for e in eng.findall(t):
+                eng.remove(e)
+
+    def tpr_fnvc(eng):
+        tab = next(t for t in eng.findall("table") if t.get("name") == "EnginePowerVC")
+        eng.remove(tab)
+        fn = ET.Element("function", {"name": "EnginePowerVC"})
+        fn.append(tab)
+        tab.attrib.pop("name")
+        eng.append(fn)
+        _rm(eng, "ielumaxtorque", "maxstartingtime")
+
+    V["tpr_fn_vc"] = (tpr(tpr_fnvc), TPR + TPR_START + TPR_REV, "L410")
+
+    def tpr_ce(eng):
+        eng.append(ET.fromstring("<table name='CombustionEfficiency_N1' type='internal'><tableData>"
+                                 "\n 0 0.1\n 60 0.3\n 90 0.6\n 100 1.0\n 110 2.0\n </tableData></table>"))
+        for t, v in (("betarangeend", 40), ("reversemaxpower", 80), ("n1idle_max_delay", 0.5), ("startern1", 30),
+                     ("maxstartingtime", 0), ("idlen1", 55), ("maxn1", 102), ("itt_delay", 0.2)):
+            _set(eng, t, v)
+
+    V["tpr_ce_table"] = (tpr(tpr_ce), TPR + TPR_START + TPR_REV, "L410")
+    V["tpr_ielu_low"] = (tpr(lambda eng: _set(eng, "ielumaxtorque", 300)), TPR, "L410")
+
+    def tpr_minimal(eng):
+        _rm(eng, "ielumaxtorque", "betarangeend", "reversemaxpower", "maxstartingtime", "idlen1", "maxn1",
+            "n1idle_max_delay", "itt_delay")
+
+    V["tpr_minimal"] = (tpr(tpr_minimal), TPR + TPR_START + TPR_REV, "L410")
+    # ---- rocket engines (x24b: XLR-99 liquid engine with an oxidizer and a fuel tank)
+    RKT = ["--alt", "20000:40000", "--vc", "250:400", "--frames", "900", "--hold", "60", "--throttle-set", "0,0.3,0.6,1"]
+
+    def rkt(edit, ac_edit=None):
+        def f(root, acdir):
+            os.makedirs(os.path.join(acdir, "Engines"), exist_ok=True)
+            eng = ET.parse(os.path.join(jsbsim_dir(), "engine", "XLR99.xml")).getroot()
+            edit(eng)
+            ET.ElementTree(eng).write(os.path.join(acdir, "Engines", "XLR99-var.xml"))
+            for e in root.find("propulsion").findall("engine"):
+                e.set("file", "XLR99-var")
+            if ac_edit:
+                ac_edit(root.find("propulsion"))
+        return f
+
+    def rkt_isp(eng):
+        _rm(eng, "isp")
+        isp = ET.fromstring("<isp><function><sum><value>240</value><product><value>20</value><difference><value>1</value>"
+                            "<quotient><property>atmosphere/P-psf</property><value>2116</value></quotient>"
+                            "</difference></product></sum></function></isp>")
+        eng.insert(0, isp)
+        _set(eng, "minthrottle", 0.2)
+        _set(eng, "maxthrottle", 0.9)
+
+    V["rkt_isp_function"] = (rkt(rkt_isp), RKT, "x24b")
+
+    def rkt_flow(eng):
+        _rm(eng, "slfuelflowmax", "sloxiflowmax")
+        _set(eng, "propflowmax", 196.7)
+        _set(eng, "mixtureratio", 1.15)
+
+    V["rkt_propflowmax"] = (rkt(rkt_flow), RKT + ["--event", "200:propulsion/engine/mixture-ratio=1.5"], "x24b")
+
+    def two_tanks(prop):
+        for t in prop.findall("tank"):
+            t.find("contents").text = " 60 "
+            ET.SubElement(t, "unusable-volume", {"unit": "GAL"}).text = " 1 "
+        for typ, loc in (("OXIDIZER", 288), ("FUEL", 288)):
+            t = ET.fromstring(f"<tank type='{typ}'><location unit='IN'><x>{loc}</x><y>0</y><z>0</z></location>"
+                              f"<capacity unit='LBS'>2000</capacity><contents unit='LBS'>2000</contents>"
+                              f"<priority>2</priority></tank>")
+            prop.append(t)
+        eng = prop.find("engine")
+        for n in (2, 3):
+            f = ET.Element("feed")
+            f.text = str(n)
+            eng.insert(len(eng.findall("feed")), f)
+
+    V["rkt_two_tanks"] = (rkt(lambda eng: None, two_tanks), RKT + ["--throttle-set", "1"], "x24b")
+    V["tpr_reverse_full"] = (tpr(tpr_minimal), ["--alt", "4000:12000", "--vc", "100:150", "--frames", "900", "--hold", "300",
+                                                "--throttle-set", "1"] + TPR_REV, "L410")
+
+    # ---- electric motor (c172p with its piston engine replaced by an electric one)
+    def electric(power, direct=False):
+        def f(root, acdir):
+            os.makedirs(os.path.join(acdir, "Engines"), exist_ok=True)
+            ET.ElementTree(ET.fromstring(f"<electric_engine name='e'><power unit='WATTS'>{power}</power></electric_engine>")
+                           ).write(os.path.join(acdir, "Engines", "electric-var.xml"))
+            for e in root.find("propulsion").findall("engine"):
+                e.set("file", "electric-var")
+                if direct:
+                    e.find("thruster").set("file", "direct")
+        return f
+
+    V["elec_prop"] = (electric(150000), ["--alt", "3000:12000", "--vc", "60:130", "--frames", "900", "--hold", "60",
+                                         "--rand-prop"], "c172p")
+    V["elec_default_power"] = (lambda r, d: electric(745.7)(r, d), ["--alt", "3000:12000", "--vc", "60:130",
+                                                                    "--frames", "600", "--hold", "60"], "c172p")
+    V["elec_direct"] = (electric(150000), ["--alt", "3000:12000", "--vc", "200:300", "--frames", "600",
+                                           "--hold", "60"], "f15")
     return V
 
 

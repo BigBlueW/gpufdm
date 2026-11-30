@@ -168,10 +168,15 @@ class Atmosphere:
         Tc = RankineToCelsius(T)
         P["atmosphere/saturated-vapor-pressure-psf"] = VP_a * torch.exp(VP_b * Tc / (VP_c + Tc))
         z = torch.zeros_like(h)
-        P["atmosphere/vapor-pressure-psf"] = z
-        P["atmosphere/RH"] = z.clone()
+        # no humidity (VaporMassFraction = 0): the vapor pressure and everything derived from it is 0 for a finite
+        # pressure and NaN for a NaN one (Pressure * 0)
+        vp = p * 0.0 / (0.0 + Rdry / Rwater)
+        P["atmosphere/vapor-pressure-psf"] = vp
+        P["atmosphere/RH"] = 100.0 * vp / P["atmosphere/saturated-vapor-pressure-psf"]
         P["atmosphere/vapor-fraction-ppm"] = z.clone()
-        P["atmosphere/dew-point-R"] = torch.full_like(h, CelsiusToRankine(-VP_c))
+        x = torch.log(vp / VP_a)
+        P["atmosphere/dew-point-R"] = torch.where(vp <= 0.0, torch.full_like(h, CelsiusToRankine(-VP_c)),
+                                                  CelsiusToRankine(VP_c * x / (VP_b - x)))
         P["atmosphere/delta-T"] = z.clone()
         P["atmosphere/SL-graded-delta-T"] = z.clone()
         for k, v in (("T-sl-R", SLtemperature), ("rho-sl-slugs_ft3", SLdensity), ("a-sl-fps", SLsoundspeed),

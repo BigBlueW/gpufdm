@@ -89,3 +89,23 @@ pst_magneto_B17 B17 --alt 3000:9000 --vc 120:180 --n 4 --frames 1500 --hold 90 -
 pst_feather_B17 B17 --alt 3000:9000 --vc 120:180 --n 4 --frames 1500 --hold 90 --event 100:fcs/feather-cmd-norm=1 --event 700:fcs/feather-cmd-norm=0
 # --- manifold pressure below 1 Pa (a piston engine in near vacuum)
 pst_vacuum_c172p c172p --alt 250000:260000 --vc 0:5 --n 3 --frames 600 --hold 150
+
+# turboprop (FGTurboProp): L410 (M601 engines, propeller with reverse pitch)
+tpr_base_L410 L410 --alt 4000:15000 --vc 100:180 --n 4 --frames 900 --hold 60 --rand-prop
+tpr_thr_L410 L410 --alt 4000:15000 --vc 100:200 --n 4 --frames 1200 --hold 45 --rand-prop --throttle-set 0,0.3,0.64,0.8,1
+tpr_start_L410 L410 --alt 4000:12000 --vc 100:150 --n 4 --frames 1500 --hold 90 --event 5:propulsion/active_engine=-1 --event 20:propulsion/cutoff_cmd=1 --event 20:propulsion/engine/set-running=0 --event 20:propulsion/engine[1]/set-running=0 --event 100:propulsion/starter_cmd=1 --event 500:propulsion/cutoff_cmd=0 --event 900:propulsion/starter_cmd=0
+tpr_timeout_L410 L410 --alt 4000:12000 --vc 100:150 --n 3 --frames 1900 --hold 90 --event 5:propulsion/active_engine=-1 --event 20:propulsion/cutoff_cmd=1 --event 20:propulsion/engine/set-running=0 --event 20:propulsion/engine[1]/set-running=0 --event 100:propulsion/starter_cmd=1 --event 1700:propulsion/cutoff_cmd=0 --event 1800:propulsion/starter_cmd=0
+tpr_startfail_L410 L410 --alt 4000:12000 --vc 100:150 --n 3 --frames 1000 --hold 90 --event 5:propulsion/active_engine=-1 --event 20:propulsion/cutoff_cmd=1 --event 20:propulsion/engine/set-running=0 --event 20:propulsion/engine[1]/set-running=0 --event 100:propulsion/starter_cmd=1 --event 500:propulsion/cutoff_cmd=0 --event 700:propulsion/engine/n1=10 --event 700:propulsion/engine[1]/n1=10 --event 900:propulsion/starter_cmd=0
+tpr_reverse_L410 L410 --alt 4000:12000 --vc 100:150 --n 4 --frames 1500 --hold 60 --throttle-set 0,0.3,0.5,0.7,1 --event 100:propulsion/engine/reverser=1 --event 100:propulsion/engine[1]/reverser=1 --event 700:propulsion/engine/reverser=0 --event 700:propulsion/engine[1]/reverser=0
+tpr_feather_L410 L410 --alt 4000:12000 --vc 100:150 --n 3 --frames 1200 --hold 60 --event 100:fcs/feather-cmd-norm[0]=1 --event 100:fcs/feather-cmd-norm[1]=1 --event 600:fcs/feather-cmd-norm[0]=0 --event 600:fcs/feather-cmd-norm[1]=0
+tpr_starved_L410 L410 --alt 4000:12000 --vc 100:150 --n 3 --frames 900 --hold 60 --throttle-set 1 --set propulsion/tank/contents-lbs=0.5 --set propulsion/tank[1]/contents-lbs=0.5
+
+# rocket engines (FGRocket, FGNozzle): liquid (x24b, X15), solid + liquid stages with thrust vectoring (J246)
+rkt_base_x24b x24b --alt 20000:40000 --vc 250:400 --n 4 --frames 900 --hold 60 --throttle-set 0,0.3,0.5,1
+rkt_vars_x24b x24b --alt 20000:40000 --vc 250:400 --n 3 --frames 900 --hold 60 --throttle-set 0.5,1 --event 100:propulsion/engine/mixture-ratio=1.6 --event 300:propulsion/engine/isp=300 --event 500:propulsion/engine/set-running=1
+rkt_starved_x24b x24b --alt 20000:40000 --vc 250:400 --n 3 --frames 600 --hold 60 --throttle-set 1 --set propulsion/tank/contents-lbs=1
+rkt_lowfuel_x24b x24b --alt 20000:40000 --vc 250:400 --n 3 --frames 600 --hold 60 --throttle-set 1 --set propulsion/tank[1]/contents-lbs=60
+rkt_base_X15 X15 --alt 30000:60000 --vc 250:400 --n 3 --frames 900 --hold 60 --throttle-set 0.5,1 --set propulsion/tank/contents-lbs=5000 --set propulsion/tank[1]/contents-lbs=4000
+rkt_base_J246 J246 --alt 30000:60000 --vc 200:400 --n 3 --frames 900 --hold 100 --throttle-set 0,1
+rkt_solid_J246 J246 --alt 30000:60000 --vc 200:400 --n 3 --frames 900 --hold 100 --throttle-set 0,1 --event 100:propulsion/engine/isp=250 --event 200:propulsion/engine[1]/isp=280 --event 300:propulsion/engine/mixture-ratio=0.5
+rkt_solid_empty_J246 J246 --alt 30000:60000 --vc 200:400 --n 3 --frames 900 --hold 100 --throttle-set 1 --set propulsion/tank/contents-lbs=5000 --set propulsion/tank[1]/contents-lbs=9000

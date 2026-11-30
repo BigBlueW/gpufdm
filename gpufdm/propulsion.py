@@ -17,10 +17,14 @@ augmentation methods 0, 1 and 2, water injection, the default FGSpoolUp / FGSimp
 N1SpoolUp … / tsfc / atsfc functions. The phase lives per batch row. Not ported (no property, no effect on the
 flight): EGT, oil temperature and pressure, nozzle position, EPR.
 
+Other engines: piston.py (FGPiston + FGPropeller), turboprop.py (FGTurboProp), rocket.py (FGRocket + FGNozzle, liquid and
+solid; oxidizer tanks and solid grains live here), electric.py (FGElectric). A thruster with <orient> follows the
+pitch-angle-rad / yaw-angle-rad properties (thrust vectoring); a propeller's transform is fixed.
+
 Engine properties (engine 0 without [0]): propulsion/engine[i]/{n1, n2, thrust-lbs, fuel-flow-rate-pps,
 fuel-flow-rate-gph, fuel-used-lbs, set-running, stalled, seized, tsfc, atsfc, injection_cmd, InjectionTimer,
 InjWaterNorm} and the engine functions (propulsion/engine[i]/IdleThrust ...). Tanks: propulsion/tank[i]/{contents-lbs,
-pct-full}. Totals: propulsion/total-fuel-lbs, forces/fb{x,y,z}-prop-lbs, moments/{l,m,n}-prop-lbsft.
+pct-full}. Totals: propulsion/total-fuel-lbs, propulsion/total-oxidizer-lbs, forces/fb{x,y,z}-prop-lbs, moments/{l,m,n}-prop-lbsft.
 """
 import math
 
@@ -34,8 +38,8 @@ from gpufdm.xmlfn import Function
 
 IN2FT = 1.0 / 12.0
 LBTOSLUG = 1.0 / 32.174049
-ENGINES = {"turbine_engine"}
-THRUSTERS = {"direct"}
+ENGINES = {"turbine_engine", "piston_engine", "turboprop_engine", "rocket_engine", "electric_engine"}
+THRUSTERS = {"direct", "propeller", "nozzle"}
 
 OFF, RUN, SPINUP, START, STALL, SEIZE, TRIM = range(7)
 
@@ -77,8 +81,7 @@ class Tank:
     def __init__(self, el, i):
         self.i = i
         self.type = el.get("type")
-        assert self.type == "FUEL", f"tank type {self.type} not ported"
-        assert el.find("grain_config") is None, "solid propellant grain not ported"
+        assert self.type in ("FUEL", "OXIDIZER"), f"tank type {self.type} not ported"
         self.loc = _triplet(el.find("location"))
         de = el.find("drain_location")
         self.drain = _triplet(de) if de is not None else list(self.loc)
@@ -93,6 +96,22 @@ class Tank:
         if ft is not None:
             density = _FUEL_DENSITY.get(ft.text.strip(), 6.6)
         # GetUnusable() = UnusableVol * Density with the Density current when it is asked (after ProcessFuelName)
+        # solid propellant grain (FGTank constructor): the density is the grain's (slugs/in^3), from its geometry
+        self.grain = None
+        g = el.find("grain_config")
+        if g is not None:
+            self.grain = g.get("type")
+            assert self.grain in ("CYLINDRICAL", "ENDBURNING"), f"grain type {self.grain} not ported"
+            self.length = _num(g, "length", 0.0, "IN")
+            self.inner_radius = _num(g, "bore_diameter", 0.0, "IN") / 2.0
+            if self.grain == "CYLINDRICAL":
+                assert self.radius > self.inner_radius, "The bore diameter should be smaller than the total grain diameter!"
+                vol = math.pi * self.length * (self.radius * self.radius - self.inner_radius * self.inner_radius)
+            else:
+                vol = math.pi * self.length * self.radius * self.radius
+            density = (self.capacity * LBTOSLUG) / vol
+            if ft is not None:
+                density = _FUEL_DENSITY.get(ft.text.strip(), 6.6)
         self.density = density
         self.unusable = unusable_vol * density
         self.standpipe = _num(el, "standpipe", 0.0, "LBS")
@@ -103,7 +122,22 @@ class Tank:
         return [self.drain[a] + f * (self.loc[a] - self.drain[a]) for a in range(3)]
 
     def inertia(self, contents):
-        """CalculateInertias, liquid ('shrinking snowball'): 0 without a radius."""
+        """CalculateInertias: a solid grain (cylindrical bore / end burning) from the volume left, else the liquid
+        'shrinking snowball' (0 without a radius)."""
+        if self.grain is not None:
+            mass = contents * LBTOSLUG
+            vol = JM.div(contents * LBTOSLUG, self.density)
+            r2 = self.radius * self.radius
+            if self.grain == "CYLINDRICAL":
+                inner = torch.sqrt(r2 - JM.div(vol, math.pi * self.length))
+                rad_sum = JM.div(r2 + inner * inner, 144.0)
+                ixx = 0.5 * mass * rad_sum
+                iyy = JM.div(mass * (3.0 * rad_sum + self.length * self.length / 144.0), 12.0)
+            else:
+                length = JM.div(vol, math.pi * r2)
+                ixx = JM.div(0.5 * mass * r2, 144.0)
+                iyy = JM.div(mass * (3.0 * r2 + length * length), 144.0 * 12.0)
+            return ixx, iyy, iyy
         if self.radius > 0.0:
             mass = contents * LBTOSLUG
             v = mass * self.inertia_factor * 0.4 * self.radius * self.radius / 144.0
@@ -142,6 +176,25 @@ class DirectThruster:
         self.loc = _triplet(thruster_el.find("location"))
         self.mT, self.has_reverser = thruster_matrix(thruster_el)
         self.reverser = eng_prop(i, "reverser-angle-rad")
+        # a thruster with <orient> (not <pointing>) has the pitch-angle-rad / yaw-angle-rad properties: writing one
+        # (thrust vectoring from a flight-control channel) rebuilds the custom transform (FGForce::SetPitch / SetYaw)
+        self.rpy = _triplet(thruster_el.find("orient"), "RAD") if self.has_reverser else None
+        self.pitch_name, self.yaw_name = eng_prop(i, "pitch-angle-rad"), eng_prop(i, "yaw-angle-rad")
+
+    def matrix(self, P):
+        """mT, rebuilt (FGForce::UpdateCustomTransformMatrix) when the pitch or yaw angle property was written."""
+        if self.rpy is None or (self.pitch_name not in P and self.yaw_name not in P):
+            return self.mT
+        r, p, y = self.rpy
+        p = P[self.pitch_name] if self.pitch_name in P else p
+        y = P[self.yaw_name] if self.yaw_name in P else y
+        cp, sp, cr, sr, cy, sy = torch.cos(p) if torch.is_tensor(p) else math.cos(p), \
+            torch.sin(p) if torch.is_tensor(p) else math.sin(p), math.cos(r), math.sin(r), \
+            torch.cos(y) if torch.is_tensor(y) else math.cos(y), torch.sin(y) if torch.is_tensor(y) else math.sin(y)
+        srsp, crcy, crsy = sr * sp, cr * cy, cr * sy
+        return [[cp * cy, srsp * cy - crsy, crcy * sp + sr * sy],
+                [cp * sy, srsp * sy + crcy, crsy * sp - sr * cy],
+                [-sp, sr * cp, cr * cp]]
 
     def state_refs(self):
         return []
@@ -155,7 +208,7 @@ class DirectThruster:
         """FGForce::GetBodyForces with vFn = (Thrust, 0, 0), vMn = 0: (vFb, vM about the CG)."""
         z = torch.zeros_like(thrust)
         Fn = [thrust, z, z]
-        M = self.mT
+        M = self.matrix(P)
         # FGMatrix33 * FGColumnVector3: tmp_i = v1*M(i,1); += v2*M(i,2); += v3*M(i,3)
         Fb = [((Fn[0] * M[r][0]) + Fn[1] * M[r][1]) + Fn[2] * M[r][2] for r in range(3)]
         cg = [P["inertia/cg-x-in"], P["inertia/cg-y-in"], P["inertia/cg-z-in"]]
@@ -535,7 +588,8 @@ class Propulsion:
         self.tanks = [Tank(t, i) for i, t in enumerate(prop.findall("tank"))] if prop is not None else []
         fuel_density = 6.0
         for t in self.tanks:
-            fuel_density = t.density
+            if t.type == "FUEL":
+                fuel_density = t.density
         self.engines, self.thrusters, self.feeds = [], [], []
         for i, e in enumerate(ac.engines):
             tag = e["doc"].tag if e["doc"] is not None else None
@@ -546,6 +600,19 @@ class Propulsion:
                 from gpufdm import piston
                 th = piston.Propeller(e["thruster_el"], e["thruster_doc"], i, device)
                 eng = piston.Piston(e["doc"], i, th, device)
+            elif tag == "turboprop_engine":
+                from gpufdm import piston, turboprop
+                th = piston.Propeller(e["thruster_el"], e["thruster_doc"], i, device)
+                eng = turboprop.TurboProp(e["doc"], i, th, device)
+            elif tag == "electric_engine":
+                from gpufdm import electric, piston
+                th = piston.Propeller(e["thruster_el"], e["thruster_doc"], i, device) \
+                    if e["thruster_doc"].tag == "propeller" else DirectThruster(e["thruster_el"], e["thruster_doc"], i)
+                eng = electric.Electric(e["doc"], i, th, device)
+            elif tag == "rocket_engine":
+                from gpufdm import rocket
+                th = rocket.Nozzle(e["thruster_el"], e["thruster_doc"], i)
+                eng = rocket.Rocket(e["doc"], i, th, device)
             else:
                 raise NotImplementedError(f"engine <{tag}> not ported")
             eng.fuel_density = fuel_density
@@ -663,12 +730,13 @@ class Propulsion:
             out.append(torch.trunc(P[k]).to(torch.long) if k in P else torch.ones_like(self.contents[:, 0], dtype=torch.long))
         return out
 
-    def _feed_list(self, P, i):
-        """ConsumeFuel's search: per row the lowest priority level with a fed tank holding usable fuel;
-        returns (per feed entry: selected [N] bool, per row: number of selected entries)."""
+    def _feed_list(self, P, i, kind="FUEL"):
+        """ConsumeFuel's search over the engine's feed tanks of one type: per row the lowest priority level with a
+        selected tank holding usable fuel; returns (per feed entry: selected [N] bool, per row: number of selected
+        entries)."""
         pri = self._priorities(P)
         n_t = len(self.tanks)
-        feed = self.feeds[i]
+        feed = [k for k in self.feeds[i] if self.tanks[k].type == kind]
         like = self.contents[:, 0] if n_t else None
         if not feed or not n_t:
             return [], None
@@ -679,34 +747,70 @@ class Propulsion:
             cur = torch.minimum(cur, cand)
         sel = [h & (pri[k] == cur) for h, k in zip(has, feed)]
         count = sum(s.to(torch.long) for s in sel)
-        probe.hit("tanks.lower_priority_level", (cur > 1) & (count > 0))
-        probe.hit("tanks.engine_starved", count == 0)
+        if kind == "FUEL":
+            probe.hit("tanks.lower_priority_level", (cur > 1) & (count > 0))
+            probe.hit("tanks.engine_starved", count == 0)
+        else:
+            probe.hit("tanks.oxidizer_lower_priority_level", (cur > 1) & (count > 0))
+            probe.hit("tanks.oxidizer_none", count == 0)
         return sel, count
+
+    def _starved(self, P, i):
+        """The Starved flag ConsumeFuel gives engine i, and the two feed lists (fuel, oxidizer)."""
+        e = self.engines[i]
+        fsel, fcount = self._feed_list(P, i, "FUEL")
+        if fcount is None:
+            fcount = torch.zeros_like(P["aero/qbar-psf"], dtype=torch.long)
+        starved = fcount == 0
+        osel, ocount = [], None
+        if getattr(e, "is_rocket", False):
+            osel, ocount = self._feed_list(P, i, "OXIDIZER")
+            pri = self._priorities(P)
+            ox_tanks = [k for k in self.feeds[i] if self.tanks[k].type == "OXIDIZER"]
+            if ox_tanks:
+                has_ox = torch.zeros_like(starved)
+                for k in ox_tanks:
+                    has_ox = has_ox | (pri[k] != 0)
+                ox_starved = ~((ocount > 0) & (fcount > 0))
+                probe.hit("tanks.oxidizer_starved", has_ox & ox_starved & ~starved)
+                starved = starved | (has_ox & ox_starved)
+        return starved, fsel, fcount, osel, ocount
 
     def _starve_flags(self, P):
         for i, e in enumerate(self.engines):
-            sel, count = self._feed_list(P, i)
-            e.starved = torch.ones_like(e.running) if count is None else (count == 0)
+            e.starved = self._starved(P, i)[0]
 
     def _consume(self, P, i, dt):
         e = self.engines[i]
-        sel, count = self._feed_list(P, i)
-        starved = torch.ones_like(e.running) if count is None else (count == 0)
+        starved, sel, count, osel, ocount = self._starved(P, i)
         e.starved = starved
-        if count is None:
+        fuel_feed = [k for k in self.feeds[i] if self.tanks[k].type == "FUEL"]
+        if not fuel_feed or not self.tanks:
             return
         burn = e.calc_fuel_need(dt)
         e.ff_rate = torch.where(starved, e.ff_rate, e.ff_rate_new)
-        e.fuel_used = torch.where(starved, e.fuel_used, e.fuel_used + burn)
+        if getattr(e, "counts_fuel_used", True):
+            e.fuel_used = torch.where(starved, e.fuel_used, e.fuel_used + burn)
         per = burn / torch.clamp(count, min=1).to(torch.float64)
         c = self.contents.clone()
-        for s, k in zip(sel, self.feeds[i]):
-            un = self.tanks[k].unusable
-            cur = c[:, k]
-            drained = torch.where(cur - per >= un, cur - per, torch.where(cur > un, torch.full_like(cur, un), cur))
-            probe.hit("tanks.drained_to_unusable", s & ~starved & (cur - per < un))
-            c[:, k] = torch.where(s & ~starved, drained, cur)
+        for s_, k in zip(sel, fuel_feed):
+            c[:, k] = self._drain(c[:, k], per, s_ & ~starved, k)
+        if getattr(e, "is_rocket", False):
+            obt = e.calc_oxidizer_need(dt)
+            oper = torch.zeros_like(obt) if ocount is None else \
+                torch.where(ocount > 0, obt / torch.clamp(ocount, min=1).to(torch.float64), torch.zeros_like(obt))
+            ox_feed = [k for k in self.feeds[i] if self.tanks[k].type == "OXIDIZER"]
+            for s_, k in zip(osel, ox_feed):
+                c[:, k] = self._drain(c[:, k], oper, s_ & ~starved, k)
+            e.commit_consume(starved)
         self.contents = c
+
+    def _drain(self, cur, per, go, k):
+        """FGTank::Drain on the rows in `go`."""
+        un = self.tanks[k].unusable
+        drained = torch.where(cur - per >= un, cur - per, torch.where(cur > un, torch.full_like(cur, un), cur))
+        probe.hit("tanks.drained_to_unusable", go & (cur - per < un))
+        return torch.where(go, drained, cur)
 
     # -------------------------------------------------------------- FGPropulsion::Run
     def step(self, P, dt):
@@ -742,7 +846,7 @@ class Propulsion:
             for e in tg[1:]:
                 st = st & e.starter
             P["propulsion/starter_cmd"] = st.to(torch.float64)
-            turb = [e for e in tg if isinstance(e, Turbine)]
+            turb = [e for e in tg if hasattr(e, "cutoff")]
             if turb:
                 co = turb[0].cutoff
                 for e in turb[1:]:
@@ -757,6 +861,7 @@ class Propulsion:
             P[f"moments/{ax}-prop-lbsft"] = M[a]
         if not self.tanks:
             P["propulsion/total-fuel-lbs"] = torch.zeros_like(F[0])
+            P["propulsion/total-oxidizer-lbs"] = torch.zeros_like(F[0])
             return
         # tank Calculate (external flow; temperature has no property) then the total, before DoRefuel
         c = self.contents
@@ -777,10 +882,14 @@ class Propulsion:
                 probe.hit("tanks.external_drain", flow < 0.0)
                 probe.hit("tanks.external_fill", flow > 0.0)
         self.contents = c
-        total = 0.0
+        total, total_ox = 0.0, 0.0
         for t in self.tanks:
-            total = total + c[:, t.i]
-        P["propulsion/total-fuel-lbs"] = total
+            if t.type == "FUEL":
+                total = total + c[:, t.i]
+            else:
+                total_ox = total_ox + c[:, t.i]
+        P["propulsion/total-fuel-lbs"] = total if torch.is_tensor(total) else torch.zeros_like(F[0])
+        P["propulsion/total-oxidizer-lbs"] = total_ox if torch.is_tensor(total_ox) else torch.zeros_like(F[0])
         if refuel and self.refuel is not None:
             pct = c / cap * 100.0                       # PctFull as FGTank::Fill (tank Calculate) leaves it
             notfull = pct < 99.99
