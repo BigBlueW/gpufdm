@@ -118,6 +118,21 @@ _FUEL_DENSITY = {"AVGAS": 6.02, "JET-A": 6.74, "JET-A1": 6.74, "JET-B": 6.48, "J
 
 
 # --------------------------------------------------------------------------------------------------------- thruster
+def thruster_matrix(thruster_el):
+    """FGThruster constructor: the FGForce custom transform mT from <pointing> (a fixed nozzle: first column only,
+    no gimbal and no reverser) or <orient> (FGForce::UpdateCustomTransformMatrix). Returns (mT, from_orient)."""
+    pt = thruster_el.find("pointing")
+    if pt is not None:
+        p = _triplet(pt)
+        return [[p[0], 0.0, 0.0], [p[1], 0.0, 0.0], [p[2], 0.0, 0.0]], False
+    r, p, y = _triplet(thruster_el.find("orient"), "RAD")
+    cp, sp, cr, sr, cy, sy = math.cos(p), math.sin(p), math.cos(r), math.sin(r), math.cos(y), math.sin(y)
+    srsp, crcy, crsy = sr * sp, cr * cy, cr * sy
+    return [[cp * cy, srsp * cy - crsy, crcy * sp + sr * sy],
+            [cp * sy, srsp * sy + crcy, crsy * sp - sr * cy],
+            [-sp, sr * cp, cr * cp]], True
+
+
 class DirectThruster:
     """FGThruster (direct) + FGForce with the custom transform built from <orient> (or <pointing>)."""
 
@@ -125,20 +140,11 @@ class DirectThruster:
         assert doc.tag == "direct", f"thruster <{doc.tag}> not ported"
         self.i = i
         self.loc = _triplet(thruster_el.find("location"))
-        pt = thruster_el.find("pointing")
-        if pt is not None:
-            p = _triplet(pt)
-            self.mT = [[p[0], 0.0, 0.0], [p[1], 0.0, 0.0], [p[2], 0.0, 0.0]]
-            self.has_reverser = False
-        else:
-            r, p, y = _triplet(thruster_el.find("orient"), "RAD")
-            cp, sp, cr, sr, cy, sy = math.cos(p), math.sin(p), math.cos(r), math.sin(r), math.cos(y), math.sin(y)
-            srsp, crcy, crsy = sr * sp, cr * cy, cr * sy
-            self.mT = [[cp * cy, srsp * cy - crsy, crcy * sp + sr * sy],
-                       [cp * sy, srsp * sy + crcy, crsy * sp - sr * cy],
-                       [-sp, sr * cp, cr * cp]]
-            self.has_reverser = True
+        self.mT, self.has_reverser = thruster_matrix(thruster_el)
         self.reverser = eng_prop(i, "reverser-angle-rad")
+
+    def state_refs(self):
+        return []
 
     def calculate(self, P, tt):
         """FGThruster::Calculate: Thrust = cos(ReverserAngle)·tt."""
@@ -225,6 +231,47 @@ class Turbine:
                                                  "fuel-used-lbs", "set-running", "stalled", "seized", "tsfc",
                                                  "atsfc", "injection_cmd", "InjectionTimer", "InjWaterNorm")}
         self.fuel_density = 6.02
+
+    owns_thruster = False                       # the manager runs the thruster after Calculate (Piston: inside it)
+
+    def state_refs(self):
+        return [(self, a) for a in Turbine.STATE]
+
+    def steady_done(self):
+        pass
+
+    def after_reset(self, P):
+        """ResetToIC: correctedTSFC = TSFC->GetValue() with the load-time inputs: the loaded property value."""
+        like = P["aero/qbar-psf"]
+        self.ctsfc = P[self.p["tsfc"]].clone() if self.p["tsfc"] in P else self._tsfc(P, torch.zeros_like(like))
+
+    def set_prop(self, P, name, v, rows):
+        """The side effects of writing one of this engine's tied properties; True when the name is its own."""
+        on = v != 0.0
+        p = self.p
+        if name == p["stalled"]:
+            self.stalled = torch.where(rows, on, self.stalled)
+        elif name == p["seized"]:
+            self.seized = torch.where(rows, on, self.seized)
+        elif name == p["injection_cmd"]:
+            self.injection = torch.where(rows, on, self.injection)
+        elif name == p["n1"]:                                # tied to the member N1 / N2 itself
+            self.n1 = torch.where(rows, v, self.n1)
+        elif name == p["n2"]:
+            self.n2 = torch.where(rows, v, self.n2)
+        else:
+            return False
+        return True
+
+    def init_running(self, P, dt_last, th):
+        """FGTurbine::InitRunning (Cutoff off, Running on, N1/N2 from the member ThrottlePos, one Calculate with the
+        propulsion input dt of the last frame: SuspendIntegration does not reach it)."""
+        self.cutoff = torch.zeros_like(self.cutoff)
+        self.running = torch.ones_like(self.running)
+        self.n2 = self.idle_n2 + self.thr_pos * self.n2_f
+        self.n1 = self.idle_n1 + self.thr_pos * self.n1_f
+        self.thrust = th.calculate(P, self.calculate(P, dt_last, thr_override=1.0))
+        self.phase = torch.full_like(self.phase, RUN)
 
     # -------------------------------------------------------------- state
     def reset_to_ic(self, like):
@@ -492,12 +539,18 @@ class Propulsion:
         self.engines, self.thrusters, self.feeds = [], [], []
         for i, e in enumerate(ac.engines):
             tag = e["doc"].tag if e["doc"] is not None else None
-            if tag != "turbine_engine":
+            if tag == "turbine_engine":
+                eng = Turbine(e["doc"], i, device)
+                th = DirectThruster(e["thruster_el"], e["thruster_doc"], i)
+            elif tag == "piston_engine":
+                from gpufdm import piston
+                th = piston.Propeller(e["thruster_el"], e["thruster_doc"], i, device)
+                eng = piston.Piston(e["doc"], i, th, device)
+            else:
                 raise NotImplementedError(f"engine <{tag}> not ported")
-            eng = Turbine(e["doc"], i, device)
             eng.fuel_density = fuel_density
             self.engines.append(eng)
-            self.thrusters.append(DirectThruster(e["thruster_el"], e["thruster_doc"], i))
+            self.thrusters.append(th)
             self.feeds.append([int(float(f.text)) for f in e["el"].findall("feed")])
         self.refuel_rate = _num(prop, "refuel-rate", 6000.0, "LBS/MIN") if prop is not None else 6000.0
         self.dump_rate = _num(prop, "dump-rate", 0.0, "LBS/MIN") if prop is not None else 0.0
@@ -510,15 +563,16 @@ class Propulsion:
 
     # -------------------------------------------------------------- state
     def state_refs(self):
-        refs = [(e, a) for e in self.engines for a in Turbine.STATE]
+        refs = [r for e in self.engines for r in e.state_refs()] + [r for t in self.thrusters for r in t.state_refs()]
         return refs + [(self, "contents"), (self, "refuel"), (self, "dump")]
 
     def reset_to_ic(self, P):
         like = P["aero/qbar-psf"]
-        for e in self.engines:
+        for e, th in zip(self.engines, self.thrusters):
             e.reset_to_ic(like)
-            # ResetToIC: correctedTSFC = TSFC->GetValue() with the load-time inputs: the loaded property value
-            e.ctsfc = P[e.p["tsfc"]].clone() if e.p["tsfc"] in P else e._tsfc(P, torch.zeros_like(like))
+            if th is not None and not isinstance(th, DirectThruster):
+                th.reset_to_ic(like)
+            e.after_reset(P)
         if self.tanks:
             self.contents = torch.stack([P[tank_prop(t.i, "contents-lbs")] for t in self.tanks], 1).clone()
         else:
@@ -584,22 +638,13 @@ class Propulsion:
         elif name == "propulsion/active_engine":
             k = int(float(v[0]))
             self.active = k if 0 <= k < len(self.engines) else -1
+        elif name == "propulsion/magneto_cmd":                  # FGPropulsion::SetMagnetos: piston engines only
+            for e in self._targets():
+                if hasattr(e, "magnetos"):
+                    e.magnetos = torch.where(rows, torch.trunc(v).to(torch.long), e.magnetos)
         else:
             for e in self.engines:
-                if name == e.p["stalled"]:
-                    e.stalled = torch.where(rows, on, e.stalled)
-                    return True
-                if name == e.p["seized"]:
-                    e.seized = torch.where(rows, on, e.seized)
-                    return True
-                if name == e.p["injection_cmd"]:
-                    e.injection = torch.where(rows, on, e.injection)
-                    return True
-                if name == e.p["n1"]:                                # tied to the member N1 / N2 itself
-                    e.n1 = torch.where(rows, v, e.n1)
-                    return True
-                if name == e.p["n2"]:
-                    e.n2 = torch.where(rows, v, e.n2)
+                if e.set_prop(P, name, v, rows):
                     return True
             for t in self.tanks:
                 if name == tank_prop(t.i, "contents-lbs"):          # FGTank::SetContents (capped)
@@ -673,9 +718,10 @@ class Propulsion:
         M = [torch.zeros_like(like) for _ in range(3)]
         for i, (e, th) in enumerate(zip(self.engines, self.thrusters)):
             tt = e.calculate(P, dt)
-            thrust = th.calculate(P, tt)
+            thrust = tt if e.owns_thruster else th.calculate(P, tt)
             e.thrust = thrust
-            e.run_functions(P, e.post)
+            if not e.owns_thruster:
+                e.run_functions(P, e.post)
             if not self.trim:
                 self._consume(P, i, dt)
             Fb, Mb = th.forces(P, thrust)
@@ -692,11 +738,16 @@ class Propulsion:
         P["propulsion/fuel_dump"] = self.dump.to(torch.float64)
         if self.engines:
             tg = self._targets()
-            st, co = tg[0].starter, tg[0].cutoff
+            st = tg[0].starter
             for e in tg[1:]:
-                st, co = st & e.starter, co & e.cutoff
+                st = st & e.starter
             P["propulsion/starter_cmd"] = st.to(torch.float64)
-            P["propulsion/cutoff_cmd"] = co.to(torch.float64)
+            turb = [e for e in tg if isinstance(e, Turbine)]
+            if turb:
+                co = turb[0].cutoff
+                for e in turb[1:]:
+                    co = co & e.cutoff
+                P["propulsion/cutoff_cmd"] = co.to(torch.float64)
             P["propulsion/active_engine"] = torch.full_like(P["propulsion/refuel"], float(self.active))
 
     def _write_totals(self, P, F, M, dt, refuel):
@@ -759,6 +810,10 @@ class Propulsion:
             # (fuel dump, a negative external flow) 100*Contents/Capacity: whichever ran last this frame
             P[tank_prop(t.i, "pct-full")] = torch.where(drained_last[:, t.i], 100.0 * c_t / t.capacity,
                                                          c_t / t.capacity * 100.0)
+            # CalculateInertias runs after every Drain / Fill / SetContents: the tank's own inertia is a function of
+            # its current contents (the properties are tied to the members)
+            for ax, v in zip("xyz", t.inertia(c_t)):
+                P[tank_prop(t.i, f"local-i{ax}{ax}-slug_ft2")] = v if torch.is_tensor(v) else torch.full_like(c_t, v)
 
     # -------------------------------------------------------------- set-running
     def init_running(self, P, dt_last):
@@ -772,13 +827,8 @@ class Propulsion:
         for i, e in enumerate(self.engines):
             P[indexed("fcs/mixture-cmd-norm", i)] = torch.ones_like(like)
             P[indexed("fcs/mixture-pos-norm", i)] = torch.ones_like(like)
-        for i, (e, th) in enumerate(zip(self.engines, self.thrusters)):
-            e.cutoff = torch.zeros_like(e.cutoff)
-            e.running = torch.ones_like(e.running)
-            e.n2 = e.idle_n2 + e.thr_pos * e.n2_f
-            e.n1 = e.idle_n1 + e.thr_pos * e.n1_f
-            e.thrust = th.calculate(P, e.calculate(P, dt_last, thr_override=1.0))
-            e.phase = torch.full_like(e.phase, RUN)
+        for e, th in zip(self.engines, self.thrusters):
+            e.init_running(P, dt_last, th)
         self.trim = True
         F = [torch.zeros_like(like) for _ in range(3)]
         M = [torch.zeros_like(like) for _ in range(3)]
@@ -786,21 +836,21 @@ class Propulsion:
         for i, (e, th) in enumerate(zip(self.engines, self.thrusters)):
             count = torch.zeros_like(like, dtype=torch.long)
             active = torch.ones_like(like, dtype=torch.bool)
-            saved = {}
+            refs = e.state_refs() + th.state_refs()
             j = 0
             while j < 6000 and bool(active.any()):
-                saved = {a: getattr(e, a) for a in Turbine.STATE}
+                saved = [getattr(o, a) for o, a in refs]
                 tt = e.calculate(P, 0.5, thr_override=1.0)
-                thrust = th.calculate(P, tt)
+                thrust = tt if e.owns_thruster else th.calculate(P, tt)
                 e.thrust = thrust
                 last, current = current, torch.where(active, thrust, current)
                 steady_step = (last - current).abs() < 0.0001
                 count = torch.where(active, torch.where(steady_step, count + 1, torch.zeros_like(count)), count)
-                for a in Turbine.STATE:                 # rows already steady keep their state
-                    v = getattr(e, a)
-                    setattr(e, a, torch.where(active, v, saved[a]))
+                for (o, a), v0 in zip(refs, saved):     # rows already steady keep their state
+                    setattr(o, a, torch.where(active, getattr(o, a), v0))
                 active = active & ~(count > 120)
                 j += 1
+            e.steady_done()
             Fb, Mb = th.forces(P, e.thrust)
             F = [F[a] + Fb[a] for a in range(3)]
             M = [M[a] + Mb[a] for a in range(3)]

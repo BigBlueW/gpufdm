@@ -58,3 +58,34 @@ trim_to_run_f15 f15 --n 3 --frames 300 --no-starter-frame
 refuel_capped_f16 f16 --n 3 --frames 600 --gear-up --refuel --set propulsion/tank/contents-lbs=3485.62 --set propulsion/tank[1]/contents-lbs=3485.62 --set propulsion/tank[2]/contents-lbs=2990.65 --set propulsion/tank[3]/contents-lbs=2990.65
 extflow_f15 f15 --n 3 --frames 900 --throttle-set 0.5 --set propulsion/tank/contents-lbs=800 --set propulsion/tank[1]/contents-lbs=800 --event 30:propulsion/tank/external-flow-rate-pps=-2 --event 30:propulsion/tank[1]/external-flow-rate-pps=-300 --event 400:propulsion/tank/external-flow-rate-pps=3 --event 400:propulsion/tank[1]/external-flow-rate-pps=1
 vt0_f15 f15 --n 3 --frames 300 --vc 0:0
+# --- piston engines and propellers (fixed pitch: c172 family, J3Cub, Camel, Wright flyer; constant speed: p51d, B17, ...)
+pst_base_c172p c172p --alt 2000:10000 --vc 60:130 --n 4 --frames 900 --hold 45
+pst_base_c172r c172r --alt 2000:10000 --vc 60:130 --n 4 --frames 900 --hold 45
+pst_base_c182 c182 --alt 2000:10000 --vc 60:130 --n 4 --frames 900 --hold 45
+pst_base_pa28 pa28 --alt 2000:10000 --vc 60:130 --n 4 --frames 900 --hold 45
+pst_base_J3Cub J3Cub --alt 2000:9000 --vc 40:90 --n 4 --frames 900 --hold 45
+pst_base_Camel Camel --alt 2000:9000 --vc 40:130 --n 4 --frames 900 --hold 45
+pst_base_B17 B17 --alt 2000:9000 --vc 100:200 --n 4 --frames 900 --hold 45
+pst_base_Boeing314 Boeing314 --alt 2000:9000 --vc 60:130 --n 4 --frames 900 --hold 45
+pst_base_wright wrightFlyer1903 --alt 2000:9000 --vc 20:50 --n 4 --frames 900 --hold 45
+pst_base_p51d p51d --alt 2000:9000 --vc 100:300 --n 4 --frames 900 --hold 45
+pst_base_Short_S23 Short_S23 --alt 2000:9000 --vc 60:130 --n 4 --frames 900 --hold 45
+# --- mixture, propeller governor (advance) and feather commands drawn at random
+pst_rp_c172p c172p --alt 2000:12000 --vc 60:200 --n 4 --frames 1200 --hold 45 --rand-prop
+pst_rp_c182 c182 --alt 2000:12000 --vc 60:200 --n 4 --frames 1200 --hold 45 --rand-prop
+pst_rp_p51d p51d --alt 2000:12000 --vc 100:300 --n 4 --frames 1200 --hold 45 --rand-prop
+pst_rp_B17 B17 --alt 2000:12000 --vc 100:200 --n 4 --frames 1200 --hold 45 --rand-prop
+pst_rp_Short_S23 Short_S23 --alt 2000:12000 --vc 60:130 --n 4 --frames 1200 --hold 45 --rand-prop
+pst_rp_Boeing314 Boeing314 --alt 2000:12000 --vc 60:130 --n 4 --frames 1200 --hold 45 --rand-prop
+pst_rp_J3Cub J3Cub --alt 2000:9000 --vc 40:90 --n 4 --frames 1200 --hold 45 --rand-prop
+# --- supercharger: boost speeds with altitude, takeoff boost (throttle past 0.98), boost override
+pst_boost_p51d p51d --alt 15000:35000 --vc 150:350 --n 4 --frames 1800 --hold 120 --throttle-set 0,0.5,1
+pst_boost_B17 B17 --alt 15000:30000 --vc 120:220 --n 4 --frames 1800 --hold 120 --throttle-set 0,0.5,1
+# --- magnetos (spark drop, engine stop, windmilling restart), starter, fuel exhaustion, feather
+pst_magneto_c172p c172p --alt 3000:9000 --vc 100:130 --n 4 --frames 1800 --hold 90 --event 120:propulsion/magneto_cmd=1 --event 300:propulsion/magneto_cmd=2 --event 450:propulsion/magneto_cmd=0 --event 900:propulsion/magneto_cmd=3
+pst_starter_c172p c172p --alt 3000:9000 --vc 20:30 --n 4 --frames 1800 --hold 90 --throttle-set 0.3,0.6 --event 60:propulsion/engine/set-running=0 --event 60:propulsion/magneto_cmd=0 --event 300:propulsion/magneto_cmd=3 --event 300:propulsion/starter_cmd=1 --event 900:propulsion/starter_cmd=0
+pst_fuelout_c172p c172p --alt 3000:9000 --vc 60:100 --n 4 --frames 1800 --hold 90 --throttle-set 1 --set propulsion/tank/contents-lbs=0.5 --set propulsion/tank[1]/contents-lbs=0.5
+pst_magneto_B17 B17 --alt 3000:9000 --vc 120:180 --n 4 --frames 1500 --hold 90 --event 100:propulsion/active_engine=2 --event 120:propulsion/magneto_cmd=1 --event 300:propulsion/magneto_cmd=0 --event 700:propulsion/magneto_cmd=3
+pst_feather_B17 B17 --alt 3000:9000 --vc 120:180 --n 4 --frames 1500 --hold 90 --event 100:fcs/feather-cmd-norm=1 --event 700:fcs/feather-cmd-norm=0
+# --- manifold pressure below 1 Pa (a piston engine in near vacuum)
+pst_vacuum_c172p c172p --alt 250000:260000 --vc 0:5 --n 3 --frames 600 --hold 150

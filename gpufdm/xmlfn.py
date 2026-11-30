@@ -102,6 +102,9 @@ class Table:
 
     def _lookup(self, get):
         rk = get(self.vars["row"])
+        if getattr(self, "_dev", None) != rk.device:           # built on the CPU by a module that was given no device
+            self.to(rk.device)                                 # (the eager reset runs before any CUDA-graph capture)
+            self._dev = rk.device
         if self.kind == 1:
             return self._eval1(self.x, self.y, rk)
         ck = get(self.vars["column"])
@@ -156,6 +159,17 @@ SUPPORTED = {"property", "value", "table", "pi", "product", "sum", "difference",
 
 def _t(x):
     return torch.as_tensor(x, dtype=DTYPE)
+
+
+def _same_device(a, b):
+    """A constant operand is a 0-dim CPU tensor; next to a CUDA tensor, torch.where / division with it would copy it
+    to the device (not allowed while a CUDA graph is captured): expand it there without a host-to-device copy."""
+    if a.device != b.device:
+        if b.dim() == 0 and b.device.type == "cpu":
+            b = torch.full_like(a, float(b))
+        elif a.dim() == 0 and a.device.type == "cpu":
+            a = torch.full_like(b, float(a))
+    return a, b
 
 
 def _round(x):
@@ -245,11 +259,13 @@ def compile_node(el, device=None, prefix=None):
     if tag == "quotient":
         def f(get):
             a, b = _t(kids[0](get)), _t(kids[1](get))
+            a, b = _same_device(a, b)
             return torch.where(b != 0.0, a / torch.where(b != 0.0, b, torch.ones_like(b)), torch.full_like(a / 1.0, _HUGE))
         return f
     if tag == "fmod":
         def f(get):
             a, b = _t(kids[0](get)), _t(kids[1](get))
+            a, b = _same_device(a, b)
             return torch.where(b != 0.0, torch.fmod(a, torch.where(b != 0.0, b, torch.ones_like(b))), torch.full_like(a / 1.0, _HUGE))
         return f
     if tag == "roundmultiple":
@@ -273,6 +289,7 @@ def compile_node(el, device=None, prefix=None):
                 x = _t(k(get))
                 if out is None:
                     out = torch.full_like(x / 1.0, _HUGE if lt else -_HUGE)
+                x, out = _same_device(x, out)
                 out = torch.where((x < out) if lt else (x > out), x, out)
             return out
         return f

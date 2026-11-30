@@ -54,6 +54,9 @@ def main():
     ap.add_argument("--event", action="append", default=[], metavar="FRAME:PROP=VALUE")
     ap.add_argument("--throttle-set", default=None, help="comma-separated throttle values to draw from")
     ap.add_argument("--elevator-bias", type=float, default=0.0, help="added to the random elevator command")
+    ap.add_argument("--rand-prop", action="store_true",
+                    help="every --hold frames also draw the mixture, the propeller advance (RPM governor) and the "
+                         "feather command of every engine (fcs/{mixture,advance,feather}-cmd-norm[i])")
     ap.add_argument("--refuel", action="store_true")
     ap.add_argument("--no-starter-frame", action="store_true",
                     help="reset without the starter frame: set-running while the engines are still in tpTrim")
@@ -99,6 +102,7 @@ def main():
     others = sorted(n for n in catalog if n not in names)
     first = {n: np.array([ac.fdm[catalog[n]] for ac in cpu]) for n in others}
     changed = set()
+    driven = set()                                       # properties this harness writes itself (--rand-prop)
     worst = {}
     bad = None
     # gpufdm flies in the air only: a row whose JSBSim aircraft touches the ground (any gear/contact force) is
@@ -141,6 +145,19 @@ def main():
             for ac in cpu:
                 ac.fdm[name] = val
             sim.set_property(name, val)
+        if a.rand_prop and k % a.hold == 0:
+            from gpufdm.props import indexed
+            rp = np.random.default_rng(a.seed + 1000 + k)
+            for e in range(len(sim.prop.engines)):
+                for leaf, draw in (("mixture-cmd-norm", lambda: rp.uniform(0.25, 1.0, a.n)),
+                                   ("advance-cmd-norm", lambda: rp.uniform(0.0, 1.0, a.n)),
+                                   ("feather-cmd-norm", lambda: rp.choice([0.0, 0.0, 0.0, 1.0], a.n))):
+                    name = indexed("fcs/" + leaf, e)
+                    driven.add(canon(name))
+                    vals = draw()
+                    for ac, v in zip(cpu, vals):
+                        ac.fdm[name] = float(v)
+                    sim.set_property(name, torch.tensor(vals, dtype=torch.float64))
         for i, ac in enumerate(cpu):
             ac.command(cmds[k, i])
             ac.step()
@@ -164,7 +181,7 @@ def main():
         import json
         from gpufdm import probe
         json.dump({k: sorted(v) for k, v in probe.SEEN.items()}, open(a.probe, "w"))
-    unmod = sorted(changed - {canon(n) for evs in events.values() for n, _ in evs})    # event-written: ours by definition
+    unmod = sorted(changed - driven - {canon(n) for evs in events.values() for n, _ in evs})    # written by us
     print(f"  not modelled but changing in JSBSim: {len(unmod)}" + (f": {unmod}" if unmod else ""))
     sys.exit(0 if (bad is None and not unmod) else 1)
 

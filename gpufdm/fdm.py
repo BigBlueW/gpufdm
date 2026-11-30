@@ -158,6 +158,10 @@ class FDM:
     def step(self, cmd):
         P = self.P
         write_cmd(P, cmd, self.n_engines)
+        if "simulation/sim-time-sec" in P:                     # FGFDMExec::IncrTime, before the models run: a
+            P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + DT   # function of the time sees the new one
+        if "simulation/frame" in P:
+            P["simulation/frame"] = P["simulation/frame"] + 1.0
         propagate.step(P, DT, want=self.want)
         inertial.step(P)
         atmosphere.step(P)
@@ -171,10 +175,6 @@ class FDM:
         self.ext.step(P)
         accelerations.aircraft_step(P)
         accelerations.step(P)
-        if "simulation/sim-time-sec" in P:                     # FGFDMExec::IncrTime
-            P["simulation/sim-time-sec"] = P["simulation/sim-time-sec"] + DT
-        if "simulation/frame" in P:
-            P["simulation/frame"] = P["simulation/frame"] + 1.0
         return P
 
 

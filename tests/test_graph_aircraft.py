@@ -17,10 +17,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 
-def make(n, g, dev):
+def make(n, g, dev, alt=(5000.0, 30000.0), vc=(200.0, 350.0)):
     ic = torch.stack([torch.rand(n, generator=g) * 120 - 60, torch.rand(n, generator=g) * 360 - 180,
-                      5000 + 25000 * torch.rand(n, generator=g), 360 * torch.rand(n, generator=g),
-                      200 + 150 * torch.rand(n, generator=g)], 1).double().to(dev)
+                      alt[0] + (alt[1] - alt[0]) * torch.rand(n, generator=g), 360 * torch.rand(n, generator=g),
+                      vc[0] + (vc[1] - vc[0]) * torch.rand(n, generator=g)], 1).double().to(dev)
     return ic
 
 
@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--frames", type=int, default=300)
     ap.add_argument("--n", type=int, default=256)
     ap.add_argument("--aircraft", default="f16,f15,737,A4,T38,ball")
+    ap.add_argument("--alt", default="5000:30000", help="initial altitude range, ft")
+    ap.add_argument("--vc", default="200:350", help="initial calibrated airspeed range, kts")
     a = ap.parse_args()
     from gpufdm.reset import FDM, GraphedFDM
     dev = "cuda"
@@ -40,7 +42,8 @@ def main():
     for ac in a.aircraft.split(","):
         g = torch.Generator().manual_seed(3)
         n = a.n
-        ic, ic2 = make(n, g, dev), make(n, g, dev)
+        rng = lambda t: tuple(float(x) for x in t.split(":"))
+        ic, ic2 = make(n, g, dev, rng(a.alt), rng(a.vc)), make(n, g, dev, rng(a.alt), rng(a.vc))
         cmds = [torch.cat([2 * torch.rand(n, 3, generator=g) - 1, torch.rand(n, 1, generator=g)], 1).double().to(dev)
                 for _ in range(a.frames // 30 + 1)]
         eager, graph = FDM(dev, aircraft=ac, diagnostics=False), GraphedFDM(dev, aircraft=ac)

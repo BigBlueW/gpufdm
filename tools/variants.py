@@ -2,8 +2,11 @@
 
     python tools/variants.py --out /tmp/variants [--frames 900] [--only turbine_opts,aero_axial]
 
-Each variant is the F-15 (aircraft/f15) copied into a temporary aircraft directory and edited (XML, as a user
-would): turbine options (water injection with its timer, disable-windmill, N1/N2 spool functions, tsfc/atsfc
+Each variant is the F-15 (aircraft/f15; the piston ones the Cessna 172P or the P-51D) copied into a temporary
+aircraft directory and edited (XML, as a user would): piston engine options (computed bsfc, units, starter, friction,
+oil, custom COMBUSTION / MIXTURE tables, automatic boost switching, boost override, takeoff boost, boost loss, an
+invalid boost speed), propeller options (gear ratio, Ct/Cp factors, manual pitch, sense -1, P-factor, thruster
+orientation and location, propeller version 2), turbine options (water injection with its timer, disable-windmill, N1/N2 spool functions, tsfc/atsfc
 functions, bleed, augmethod 0 and 1), other aerodynamic axis systems and frames (AXIAL/SIDE/NORMAL, X/Y/Z in the default BODY frame, X/Y/Z in the
 STABILITY frame with WIND-frame moments, STABILITY moments), apply_at_cg functions, aero_ref_pt_shift_x,
 alphalimits and hysteresis_limits, point-mass shapes, tank radius and drain location, KG / M units, fuel dump.
@@ -42,19 +45,43 @@ def _fn(name, body_xml, **attrib):
 
 
 def _engine_variant(src, edits):
+    """Edit an engine / propeller file: set (tag -> value, or (value, unit)), functions (any elements appended),
+    remove (tags or ElementTree paths like "table[@name='CT_MACH']"), attrib (root attributes)."""
     eng = ET.parse(src).getroot()
     for tag, val in edits.get("set", {}).items():
         e = eng.find(tag)
         if e is None:
             e = _el(tag)
             eng.append(e)
+        if isinstance(val, tuple):
+            val, unit = val
+            e.set("unit", unit)
         e.text = f" {val} "
     for f in edits.get("functions", []):
         eng.append(f)
     for tag in edits.get("remove", []):
         for e in eng.findall(tag):
             eng.remove(e)
+    for k, v in edits.get("attrib", {}).items():
+        eng.set(k, v)
     return eng
+
+
+def _piston_files(root, acdir, engine_edits=None, prop_edits=None, eng_src=None, prop_src=None):
+    """Write an edited copy of the first engine's file (and its propeller file) into <acdir>/Engines and point the
+    aircraft at them."""
+    os.makedirs(os.path.join(acdir, "Engines"), exist_ok=True)
+    for eng_el in root.find("propulsion").findall("engine"):
+        th = eng_el.find("thruster")
+        for el, edits, key, srcs in ((eng_el, engine_edits, "engine", eng_src), (th, prop_edits, "prop", prop_src)):
+            if edits is None:
+                continue
+            name = el.get("file")
+            cand = [os.path.join(acdir, "Engines", name + ".xml"), os.path.join(jsbsim_dir(), "engine", name + ".xml")]
+            src = next(c for c in cand if os.path.exists(c))
+            new = name + "-var"
+            ET.ElementTree(_engine_variant(src, edits)).write(os.path.join(acdir, "Engines", new + ".xml"))
+            el.set("file", new)
 
 
 MACH_TABLE = """<table><independentVar lookup="row">velocities/mach</independentVar><tableData>
@@ -158,14 +185,98 @@ def variants():
             t.append(ET.fromstring('<standpipe unit="LBS">1500</standpipe>'))
 
     V["fuel_dump"] = (dump, ["--event", "30:propulsion/fuel_dump=1", "--frames", "1800"])
+
+    # ---- piston engines and propellers
+    START = ["--alt", "3000:9000", "--vc", "20:40", "--frames", "1500", "--hold", "90", "--throttle-set", "0.3,0.6,1",
+             "--event", "60:propulsion/engine/set-running=0", "--event", "60:propulsion/magneto_cmd=0",
+             "--event", "300:propulsion/magneto_cmd=3", "--event", "300:propulsion/starter_cmd=1",
+             "--event", "700:propulsion/magneto_cmd=1", "--event", "900:propulsion/magneto_cmd=3",
+             "--event", "1000:propulsion/starter_cmd=0", "--rand-prop"]
+    FLIGHT = ["--alt", "3000:12000", "--vc", "60:130", "--frames", "1200", "--hold", "60", "--rand-prop"]
+
+    def piston_cfg(root, acdir):
+        _piston_files(root, acdir, {
+            "remove": ["bsfc"],
+            "set": {"man-press-lag": 0.0, "displacement": (5244.0, "CC"), "ram-air-factor": 0.9,
+                    "cooling-factor": 0.7, "air-intake-impedance-factor": 0.3, "starter-torque": 90,
+                    "starter-rpm": 500, "static-friction": (1.0, "HP"), "dynamic-fmep": 17000,
+                    "static-fmep": 45000, "compression-ratio": 9.0, "volumetric-efficiency": 0.9,
+                    "peak-piston-speed": 90, "cylinder-head-mass": (3.0, "KG"), "cylinders": 6,
+                    "bore": (5.0, "IN"), "stroke": (4.0, "IN"), "oil-pressure-relief-valve-psi": 70,
+                    "oil-pressure-rpm-max": 2000, "oil-viscosity-index": 0.3, "design-oil-temp-degK": 360,
+                    "sparkfaildrop": 0.4}}, eng_src="eng_io320")
+
+    V["pst_cfg"] = (piston_cfg, START, "c172p")
+    V["pst_cfg_flight"] = (piston_cfg, FLIGHT, "c172p")
+
+    def piston_tables(root, acdir):
+        comb = ET.fromstring('<table name="COMBUSTION" type="internal"><tableData>\n0.0 0.95\n1.0 0.97\n1.3 0.7\n'
+                             '2.0 0.4\n</tableData></table>')
+        mix = ET.fromstring('<table name="MIXTURE" type="internal"><tableData>\n0.05 0.0\n0.08 1.0\n0.09 0.98\n'
+                            '0.125 0.0\n</tableData></table>')
+        _piston_files(root, acdir, {"functions": [comb, mix], "set": {"man-press-lag": 0.3}})
+
+    V["pst_tables"] = (piston_tables, FLIGHT, "c172p")
+
+    def prop_geo(root, acdir):
+        th = root.find("propulsion").find("engine").find("thruster")
+        th.find("sense").text = " -1 "
+        th.find("p_factor").text = " 8 "
+        orient = th.find("orient")
+        orient.find("roll").text, orient.find("pitch").text, orient.find("yaw").text = " 1.0 ", " 3.0 ", " -2.0 "
+        loc = th.find("location")
+        loc.find("y").text, loc.find("z").text = " 12 ", " 30 "
+        _piston_files(root, acdir, prop_edits={"attrib": {"version": "2.0"}, "set": {
+            "gearratio": 1.5, "ct_factor": 1.1, "cp_factor": 0.9}}, prop_src="prop_75in2f")
+
+    V["pst_prop_geo"] = (prop_geo, FLIGHT, "c172p")
+
+    def prop_nomach(root, acdir):
+        _piston_files(root, acdir, prop_edits={"remove": ["table[@name='CT_MACH']", "table[@name='CP_MACH']"]})
+
+    V["pst_prop_nomach"] = (prop_nomach, FLIGHT + ["--vc", "100:160"], "c172p")
+
+    def prop_vpitch(root, acdir):
+        for e in root.find("propulsion").findall("engine"):
+            e.find("thruster").set("file", "prop_81in2v")
+
+    V["pst_prop_vpitch"] = (prop_vpitch, FLIGHT + ["--event", "400:fcs/feather-cmd-norm=1",
+                                                   "--event", "800:fcs/feather-cmd-norm=0"], "c172p")
+
+    def prop_manual(root, acdir):
+        for e in root.find("propulsion").findall("engine"):
+            e.find("thruster").set("file", "prop_81in2v")
+        _piston_files(root, acdir, prop_edits={"remove": ["maxrpm"]})
+
+    V["pst_prop_manual"] = (prop_manual, ["--alt", "3000:12000", "--vc", "60:130", "--frames", "1200", "--hold", "60",
+                                          "--event", "100:propulsion/engine/blade-angle=20",
+                                          "--event", "500:propulsion/engine/blade-angle=28",
+                                          "--event", "800:propulsion/engine/constant-speed-mode=1"], "c172p")
+
+    BOOST = ["--alt", "3000:32000", "--vc", "150:350", "--frames", "1800", "--hold", "120",
+             "--throttle-set", "0,0.5,1", "--rand-prop"]
+
+    def boost(edits):
+        return lambda root, acdir: _piston_files(root, acdir, edits)
+
+    V["pst_boost_auto"] = (boost({"set": {"boostmanual": 0}}), BOOST, "p51d")
+    V["pst_boost_override"] = (boost({"set": {"boostmanual": 0, "boostoverride": 1}}), BOOST, "p51d")
+    V["pst_boost_takeoff"] = (boost({"set": {"boostmanual": 0, "takeoffboost": (70, "INHG")}}), BOOST, "p51d")
+    V["pst_boost_loss"] = (boost({"set": {"boostmanual": 0, "boost-loss-factor": 0.3}}), BOOST, "p51d")
+    V["pst_boost_dive"] = (boost({"set": {"boostmanual": 0}}),
+                           ["--alt", "7000:8000", "--vc", "250:330", "--frames", "2400", "--hold", "300",
+                            "--elevator-bias", "0.9", "--amp", "0.1", "--throttle-set", "0.6,1", "--n", "4"], "p51d")
+    V["pst_boost_bad"] = (boost({"set": {"ratedboost2": (0, "INHG")}}), BOOST, "p51d")
+    V["pst_boost_manual_events"] = (boost({}), BOOST + ["--event", "300:propulsion/engine/boost-speed=1",
+                                                          "--event", "900:propulsion/engine/boost-speed=0"], "p51d")
     return V
 
 
-def build(base, name, edit):
-    src = os.path.join(jsbsim_dir(), "aircraft", "f15")
+def build(base, name, edit, aircraft="f15"):
+    src = os.path.join(jsbsim_dir(), "aircraft", aircraft)
     dst = os.path.join(base, name)
     shutil.copytree(src, dst)
-    os.rename(os.path.join(dst, "f15.xml"), os.path.join(dst, name + ".xml"))
+    os.rename(os.path.join(dst, aircraft + ".xml"), os.path.join(dst, name + ".xml"))
     tree = ET.parse(os.path.join(dst, name + ".xml"))
     edit(tree.getroot(), dst)
     tree.write(os.path.join(dst, name + ".xml"))
@@ -185,7 +296,7 @@ def main():
     base = tempfile.mkdtemp(prefix="gpufdm_variants_")
     procs = []
     for n in names:
-        build(base, n, V[n][0])
+        build(base, n, V[n][0], V[n][2] if len(V[n]) > 2 else "f15")
     env = dict(os.environ, JSBSIM_AIRCRAFT_PATH=base)
     for n in names:
         args = [sys.executable, os.path.join(HERE, "vs_jsbsim.py"), n, "--n", str(a.n), "--frames", str(a.frames),
