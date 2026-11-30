@@ -105,6 +105,8 @@ x24b, c310, ball) and every week on every scenario and variant (`.github/workflo
 
 - Air only, no gas cells, no rotors, fixed 60 Hz (above).
 - At most one sensor with noise per aircraft.
+- Bit for bit means against JSBSim on the same machine with glibc 2.39 (Ubuntu 24.04). gpufdm follows that glibc's `cbrt`;
+  glibc 2.43 (Ubuntu 26.04) computes it differently, so on such a system the waypoint geodesic can differ by 1 ulp from JSBSim.
 - `<mod>` with a divisor below 1 kills JSBSim with SIGFPE; gpufdm returns NaN there.
 - `<fmod>` and cyclic `clipto` on the CPU are not exact beyond |a/b| ≈ 2^52 (a limit of torch's `fmod`).
 - `<function>`s inside an aircraft's `<output>` element are computed by JSBSim's output writer, not the model; gpufdm does

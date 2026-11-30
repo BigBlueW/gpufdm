@@ -148,7 +148,10 @@ data are JSBSim's own outputs; scenarios that need a pilot (a flight controller,
 
 ## Continuous integration
 
-`.github/workflows/ci.yml`, on GitHub's Linux runners (CPU only, glibc; torch 2.11.0 CPU build, numpy 2.5.5, jsbsim 1.3.1):
+`.github/workflows/ci.yml`, on GitHub's Ubuntu 24.04 runners (CPU only, glibc 2.39; torch 2.11.0 CPU build, numpy 2.5.5, jsbsim 1.3.1).
+The runners are pinned to 24.04: on `ubuntu-latest` (Ubuntu 26.04, glibc 2.43) `tests/test_geodesic.py` failed on 2026-11-30 —
+glibc's own `cbrt` differs from the 2.39 algorithm that `geodesic._cbrt` ports in 39 739 of 200 000 inputs, and about a fifth of
+the geodesic pairs then differ by 1 ulp (the same with torch's kernels pinned to AVX2, so not a CPU-dispatch effect).
 
 - **quick** (every push to master, every pull request; about 3 minutes locally): `test_xmlfn_jsbsim`, `test_fcs_components_jsbsim`,
   `test_kinematic`, `test_rng`, `test_gear_up`, and `tools/vs_jsbsim.py` on f16, c172p, L410, x24b, c310, ball.
